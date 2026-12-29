@@ -1,0 +1,62 @@
+name: "PCI643 Guard — PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Check"
+description: "Zero-dependency payment-page script SHA-384 & HTTP security header tamper detection against your authorized Req 6.4.3 / 11.6.1 baseline."
+author: "Everlasting Data Labs"
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  url:
+    description: "Public checkout or payment page URL to audit"
+    required: true
+  baseline:
+    description: "Path to saved pci643-baseline/v1 JSON snapshot in repository"
+    required: true
+  fail-on:
+    description: "Minimum change severity that triggers exit code 1 (critical | high | warn)"
+    required: false
+    default: "high"
+  webhook-url:
+    description: "Optional Slack / Discord / PagerDuty webhook URL for Req 11.6.1 tamper alerts"
+    required: false
+    default: ""
+  probe-external:
+    description: "Fetch external scripts to compute SHA-384 hashes and verify SRI (true | false)"
+    required: false
+    default: "true"
+
+outputs:
+  verdict:
+    description: "PASS, WARN, or TAMPER_DETECTED"
+    value: ${{ steps.check.outputs.verdict }}
+  exit-code:
+    description: "0 on pass, 1 on tamper detected"
+    value: ${{ steps.check.outputs.exit-code }}
+  changes-count:
+    description: "Total script and HTTP security header changes detected"
+    value: ${{ steps.check.outputs.changes-count }}
+  baseline-fingerprint:
+    description: "Current SHA-256 baseline fingerprint of scripts and headers"
+    value: ${{ steps.check.outputs.baseline-fingerprint }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run PCI643 Guard baseline integrity check
+      id: check
+      shell: bash
+      env:
+        PCI_URL: ${{ inputs.url }}
+        PCI_BASELINE: ${{ inputs.baseline }}
+        PCI_FAIL_ON: ${{ inputs.fail-on }}
+        PCI_WEBHOOK: ${{ inputs.webhook-url }}
+        PCI_PROBE: ${{ inputs.probe-external }}
+      run: |
+        ARGS=(check --url "$PCI_URL" --baseline "$PCI_BASELINE" --fail-on "$PCI_FAIL_ON")
+        if [ "$PCI_PROBE" = "false" ]; then
+          ARGS+=(--no-probe)
+        fi
+        if [ -n "$PCI_WEBHOOK" ]; then
+          ARGS+=(--webhook "$PCI_WEBHOOK")
+        fi
+        node "${{ github.action_path }}/bin/pci643.mjs" "${ARGS[@]}"
