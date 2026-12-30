@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_BIN = path.resolve(__dirname, "../bin/pci643.mjs");
 const PY_ROOT = path.resolve(__dirname, "../python");
+const ACTION_YML = path.resolve(__dirname, "../action.yml");
 
 function execAsync(cmd, args, env = process.env) {
   return new Promise((resolve) => {
@@ -23,16 +24,40 @@ function execAsync(cmd, args, env = process.env) {
   });
 }
 
-function runNodeCli(args) {
-  return execAsync(process.execPath, [CLI_BIN, ...args]);
+function runNodeCli(args, extraEnv = {}) {
+  return execAsync(process.execPath, [CLI_BIN, ...args], { ...process.env, ...extraEnv });
 }
 
-function runPyCli(args) {
+function runPyCli(args, extraEnv = {}) {
   return execAsync("python3", ["-B", "-m", "pci643", ...args], {
     ...process.env,
     PYTHONPATH: PY_ROOT,
     PYTHONDONTWRITEBYTECODE: "1",
+    ...extraEnv,
   });
+}
+
+function assertValidSarif210(sarif, { minResults = 0 } = {}) {
+  assert.equal(sarif.$schema, "https://json.schemastore.org/sarif-2.1.0.json");
+  assert.equal(sarif.version, "2.1.0");
+  assert.ok(Array.isArray(sarif.runs) && sarif.runs.length === 1);
+  const run = sarif.runs[0];
+  assert.equal(run.tool.driver.name, "PCI643 Guard");
+  assert.ok(Array.isArray(run.tool.driver.rules) && run.tool.driver.rules.length >= 10);
+  const ruleIds = new Set(run.tool.driver.rules.map((r) => r.id));
+  assert.ok(ruleIds.has("PCI-DSS-6.4.3-UNAUTHORIZED-SCRIPT-ADDED"));
+  assert.ok(ruleIds.has("PCI-DSS-11.6.1-SCRIPT-HASH-MODIFIED"));
+  assert.ok(ruleIds.has("PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED"));
+  assert.ok(Array.isArray(run.results) && run.results.length >= minResults);
+  for (const r of run.results) {
+    assert.ok(ruleIds.has(r.ruleId), `Unknown SARIF ruleId: ${r.ruleId}`);
+    assert.ok(["error", "warning", "note"].includes(r.level), `Invalid SARIF level: ${r.level}`);
+    assert.ok(typeof r.message?.text === "string" && r.message.text.length > 5);
+    assert.ok(Array.isArray(r.locations) && r.locations.length >= 1);
+    const uri = r.locations[0].physicalLocation?.artifactLocation?.uri;
+    assert.ok(typeof uri === "string" && uri.length > 0 && !uri.startsWith("/") && !uri.startsWith("http"));
+    assert.ok(r.partialFingerprints?.primaryLocationLineHash);
+  }
 }
 
 test("CLI SSRF guard blocks 169.254.169.254 by default (exit 2)", async () => {
@@ -45,7 +70,18 @@ test("CLI SSRF guard blocks 169.254.169.254 by default (exit 2)", async () => {
   assert.match(pyRes.stderr, /Blocked private/i);
 });
 
-test("Node & Python CLIs produce identical SHA-256 baseline fingerprints and detect tampering with exit 1", async () => {
+test("action.yml satisfies GitHub Marketplace caps and wires SARIF 2.1.0 upload", () => {
+  const text = fs.readFileSync(ACTION_YML, "utf8");
+  const nameMatch = text.match(/^name:\s*"([^"]+)"/m);
+  const descMatch = text.match(/^description:\s*"([^"]+)"/m);
+  assert.ok(nameMatch && nameMatch[1].length <= 100);
+  assert.ok(descMatch && descMatch[1].length <= 125, `description length=${descMatch?.[1].length}`);
+  assert.match(text, /sarif-file:/);
+  assert.match(text, /upload-sarif:/);
+  assert.match(text, /github\/codeql-action\/upload-sarif@v3/);
+});
+
+test("Node & Python CLIs produce identical SHA-256 baseline fingerprints, valid SARIF 2.1.0 & rich step summary", async () => {
   let tampered = false;
   const server = http.createServer((req, res) => {
     if (req.url === "/app.js") {
@@ -82,15 +118,32 @@ test("Node & Python CLIs produce identical SHA-256 baseline fingerprints and det
   const nodeBaseFile = path.join(tmpDir, "node-baseline.json");
   const nodeCsvFile = path.join(tmpDir, "inventory.csv");
   const pyBaseFile = path.join(tmpDir, "py-baseline.json");
+  const nodeScanSarif = path.join(tmpDir, "node-scan.sarif");
+  const nodeTamperSarif = path.join(tmpDir, "node-tamper.sarif");
+  const pyTamperSarif = path.join(tmpDir, "py-tamper.sarif");
+  const ghOutFile = path.join(tmpDir, "github-output.txt");
+  const ghSummaryFile = path.join(tmpDir, "github-summary.md");
 
   try {
-    // 1. Init baseline with Node CLI + CSV export
-    const initNode = await runNodeCli(["init", "--url", baseUrl, "--out", nodeBaseFile, "--csv", nodeCsvFile, "--allow-localhost"]);
+    // 1. Init baseline with Node CLI + CSV + SARIF
+    const initNode = await runNodeCli([
+      "init",
+      "--url",
+      baseUrl,
+      "--out",
+      nodeBaseFile,
+      "--csv",
+      nodeCsvFile,
+      "--sarif",
+      nodeScanSarif,
+      "--allow-localhost",
+    ]);
     assert.equal(initNode.status, 0, initNode.stderr);
     const nodeSnap = JSON.parse(fs.readFileSync(nodeBaseFile, "utf8"));
     assert.equal(nodeSnap.schemaVersion, "pci643-baseline/v1");
     assert.match(nodeSnap.baselineFingerprint, /^sha256:[0-9a-f]{64}$/);
     assert.ok(fs.readFileSync(nodeCsvFile, "utf8").includes("Business Justification (Req 6.4.3)"));
+    assertValidSarif210(JSON.parse(fs.readFileSync(nodeScanSarif, "utf8")));
 
     // 2. Init baseline with Python CLI — MUST match Node.js SHA-256 baselineFingerprint byte-for-byte!
     const initPy = await runPyCli(["init", "--url", baseUrl, "--out", pyBaseFile, "--allow-localhost"]);
@@ -109,9 +162,12 @@ test("Node & Python CLIs produce identical SHA-256 baseline fingerprints and det
     assert.equal(cleanPy.status, 0);
     assert.equal(JSON.parse(cleanPy.stdout).verdict, "PASS");
 
-    // 4. Simulate live Magecart attack (mutate script + inject rogue script + strip CSP) -> exit 1!
+    // 4. Simulate live Magecart attack (mutate script + inject rogue script + strip CSP) -> exit 1 + valid SARIF 2.1.0 + Step Summary!
     tampered = true;
-    const failNode = await runNodeCli(["check", "--url", baseUrl, "--baseline", nodeBaseFile, "--allow-localhost", "--json"]);
+    const failNode = await runNodeCli(
+      ["check", "--url", baseUrl, "--baseline", nodeBaseFile, "--sarif", nodeTamperSarif, "--allow-localhost", "--json"],
+      { GITHUB_OUTPUT: ghOutFile, GITHUB_STEP_SUMMARY: ghSummaryFile }
+    );
     assert.equal(failNode.status, 1);
     const nodeDiff = JSON.parse(failNode.stdout);
     assert.equal(nodeDiff.verdict, "TAMPER_DETECTED");
@@ -119,11 +175,39 @@ test("Node & Python CLIs produce identical SHA-256 baseline fingerprints and det
     assert.ok(nodeDiff.changes.some((c) => c.code === "SCRIPT_HASH_MODIFIED"));
     assert.ok(nodeDiff.changes.some((c) => c.code === "SECURITY_HEADER_REMOVED"));
 
-    const failPy = await runPyCli(["check", "--url", baseUrl, "--baseline", nodeBaseFile, "--allow-localhost", "--json"]);
+    const nodeSarif = JSON.parse(fs.readFileSync(nodeTamperSarif, "utf8"));
+    assertValidSarif210(nodeSarif, { minResults: 3 });
+    const nodeRuleIds = nodeSarif.runs[0].results.map((r) => r.ruleId).sort();
+    assert.ok(nodeRuleIds.includes("PCI-DSS-6.4.3-UNAUTHORIZED-SCRIPT-ADDED"));
+    assert.ok(nodeRuleIds.includes("PCI-DSS-11.6.1-SCRIPT-HASH-MODIFIED"));
+    assert.ok(nodeRuleIds.includes("PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED"));
+
+    const ghOut = fs.readFileSync(ghOutFile, "utf8");
+    assert.match(ghOut, /verdict=TAMPER_DETECTED/);
+    assert.match(ghOut, /sarif-file=.*node-tamper\.sarif/);
+    const ghSummary = fs.readFileSync(ghSummaryFile, "utf8");
+    assert.match(ghSummary, /\| Severity \| Req \| SARIF Rule \| Change Code \| Subject \| Summary \|/);
+    assert.match(ghSummary, /PCI-DSS-6\.4\.3-UNAUTHORIZED-SCRIPT-ADDED/);
+
+    // Python CLI emits matching SARIF 2.1.0 rule IDs!
+    const failPy = await runPyCli([
+      "check",
+      "--url",
+      baseUrl,
+      "--baseline",
+      nodeBaseFile,
+      "--sarif",
+      pyTamperSarif,
+      "--allow-localhost",
+      "--json",
+    ]);
     assert.equal(failPy.status, 1);
     const pyDiff = JSON.parse(failPy.stdout);
     assert.equal(pyDiff.verdict, "TAMPER_DETECTED");
-    assert.ok(pyDiff.changes.some((c) => c.code === "UNAUTHORIZED_SCRIPT_ADDED"));
+    const pySarif = JSON.parse(fs.readFileSync(pyTamperSarif, "utf8"));
+    assertValidSarif210(pySarif, { minResults: 3 });
+    const pyRuleIds = pySarif.runs[0].results.map((r) => r.ruleId).sort();
+    assert.deepEqual(pyRuleIds, nodeRuleIds);
   } finally {
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

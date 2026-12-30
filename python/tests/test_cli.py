@@ -229,6 +229,70 @@ class TestPci643Cli(unittest.TestCase):
         self.assertEqual(res["exitCode"], 0)
         self.assertTrue(res["fingerprintMatch"])
 
+    def test_sarif_210_output_on_scan_and_tamper_check(self) -> None:
+        state = _FixtureState()
+        server, url = _start_server(state)
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                baseline_path = os.path.join(tmpdir, "baseline.json")
+                scan_sarif_path = os.path.join(tmpdir, "scan.sarif")
+                check_sarif_path = os.path.join(tmpdir, "check.sarif")
+
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = main(
+                        [
+                            "init",
+                            "--url",
+                            url,
+                            "--out",
+                            baseline_path,
+                            "--sarif",
+                            scan_sarif_path,
+                            "--allow-localhost",
+                        ]
+                    )
+                self.assertEqual(code, 0)
+                with open(scan_sarif_path, "r", encoding="utf-8") as fh:
+                    scan_sarif = json.load(fh)
+                self.assertEqual(scan_sarif["version"], "2.1.0")
+                self.assertEqual(scan_sarif["$schema"], "https://json.schemastore.org/sarif-2.1.0.json")
+
+                state.tampered = True
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = main(
+                        [
+                            "check",
+                            "--url",
+                            url,
+                            "--baseline",
+                            baseline_path,
+                            "--sarif",
+                            check_sarif_path,
+                            "--allow-localhost",
+                            "--json",
+                        ]
+                    )
+                self.assertEqual(code, 1)
+                with open(check_sarif_path, "r", encoding="utf-8") as fh:
+                    sarif = json.load(fh)
+                self.assertEqual(sarif["version"], "2.1.0")
+                run = sarif["runs"][0]
+                self.assertEqual(run["tool"]["driver"]["name"], "PCI643 Guard")
+                rule_ids = {r["id"] for r in run["tool"]["driver"]["rules"]}
+                found_rules = {r["ruleId"] for r in run["results"]}
+                self.assertTrue(found_rules.issubset(rule_ids))
+                self.assertIn("PCI-DSS-6.4.3-UNAUTHORIZED-SCRIPT-ADDED", found_rules)
+                self.assertIn("PCI-DSS-11.6.1-SCRIPT-HASH-MODIFIED", found_rules)
+                self.assertIn("PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED", found_rules)
+                for result in run["results"]:
+                    self.assertIn(result["level"], ("error", "warning", "note"))
+                    self.assertTrue(result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

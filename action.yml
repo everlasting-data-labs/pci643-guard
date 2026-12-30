@@ -1,5 +1,5 @@
 name: "PCI643 Guard - PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1"
-description: "Zero-dependency PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 payment-page script SHA-384 and HTTP header tamper detection."
+description: "Zero-dependency PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 script SHA-384, HTTP header tamper gate, and SARIF 2.1.0 Code Scanning."
 author: "Everlasting Data Labs"
 branding:
   icon: "shield"
@@ -24,6 +24,18 @@ inputs:
     description: "Fetch external scripts to compute SHA-384 hashes and verify SRI (true | false)"
     required: false
     default: "true"
+  sarif-file:
+    description: "Optional output path for SARIF 2.1.0 report for GitHub Code Scanning (e.g. pci643-results.sarif)"
+    required: false
+    default: ""
+  upload-sarif:
+    description: "Upload SARIF 2.1.0 alerts to GitHub Security -> Code Scanning (requires security-events: write)"
+    required: false
+    default: "false"
+  sarif-category:
+    description: "SARIF category identifier when uploading multiple payment pages to GitHub Code Scanning"
+    required: false
+    default: "pci643-guard"
 
 outputs:
   verdict:
@@ -38,6 +50,9 @@ outputs:
   baseline-fingerprint:
     description: "Current SHA-256 baseline fingerprint of scripts and headers"
     value: ${{ steps.check.outputs.baseline-fingerprint }}
+  sarif-file:
+    description: "Path to generated SARIF 2.1.0 report (empty if SARIF disabled)"
+    value: ${{ steps.check.outputs.sarif-file }}
 
 runs:
   using: "composite"
@@ -51,7 +66,13 @@ runs:
         PCI_FAIL_ON: ${{ inputs.fail-on }}
         PCI_WEBHOOK: ${{ inputs.webhook-url }}
         PCI_PROBE: ${{ inputs.probe-external }}
+        PCI_SARIF_FILE: ${{ inputs.sarif-file }}
+        PCI_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
       run: |
+        SARIF_TARGET="$PCI_SARIF_FILE"
+        if [ "$PCI_UPLOAD_SARIF" = "true" ] && [ -z "$SARIF_TARGET" ]; then
+          SARIF_TARGET="pci643-results.sarif"
+        fi
         ARGS=(check --url "$PCI_URL" --baseline "$PCI_BASELINE" --fail-on "$PCI_FAIL_ON")
         if [ "$PCI_PROBE" = "false" ]; then
           ARGS+=(--no-probe)
@@ -59,4 +80,30 @@ runs:
         if [ -n "$PCI_WEBHOOK" ]; then
           ARGS+=(--webhook "$PCI_WEBHOOK")
         fi
+        if [ -n "$SARIF_TARGET" ]; then
+          ARGS+=(--sarif "$SARIF_TARGET")
+        fi
+        set +e
         node "${{ github.action_path }}/bin/pci643.mjs" "${ARGS[@]}"
+        CODE=$?
+        set -e
+        if [ "$PCI_UPLOAD_SARIF" = "true" ]; then
+          echo "deferred-exit-code=$CODE" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        exit "$CODE"
+
+    - name: Upload SARIF 2.1.0 to GitHub Code Scanning
+      if: inputs.upload-sarif == 'true' && steps.check.outputs.sarif-file != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.check.outputs.sarif-file }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Enforce PCI643 Guard exit status after SARIF upload
+      if: inputs.upload-sarif == 'true' && steps.check.outputs.deferred-exit-code != '0'
+      shell: bash
+      env:
+        PCI_DEFERRED_EXIT: ${{ steps.check.outputs.deferred-exit-code }}
+      run: |
+        exit "${PCI_DEFERRED_EXIT:-1}"

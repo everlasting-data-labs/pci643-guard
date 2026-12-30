@@ -5,10 +5,10 @@
  * License: MIT
  *
  * Commands:
- *   pci643 scan  --url <url> [--out baseline.json] [--csv inventory.csv] [--report report.md] [--no-probe] [--allow-localhost]
- *   pci643 init  --url <url> --out baseline.json [--csv inventory.csv] [--allow-localhost]
- *   pci643 check --url <url> --baseline baseline.json [--fail-on critical|high|warn] [--webhook <url>] [--json] [--allow-localhost]
- *   pci643 diff  --baseline a.json --current b.json [--fail-on critical|high|warn] [--json]
+ *   pci643 scan  --url <url> [--out baseline.json] [--csv inventory.csv] [--sarif [results.sarif]] [--no-probe] [--allow-localhost]
+ *   pci643 init  --url <url> --out baseline.json [--csv inventory.csv] [--sarif [results.sarif]] [--allow-localhost]
+ *   pci643 check --url <url> --baseline baseline.json [--fail-on critical|high|warn] [--sarif [results.sarif]] [--webhook <url>] [--json] [--allow-localhost]
+ *   pci643 diff  --baseline a.json --current b.json [--fail-on critical|high|warn] [--sarif [results.sarif]] [--json]
  *
  * Exit codes:
  *   0 = PASS (no tamper above --fail-on threshold)
@@ -22,8 +22,10 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-const VERSION = "1.0.1";
-const USER_AGENT = "PCI643-Guard-CLI/1.0 (+https://pci643.cuhuuhoang.com)";
+const VERSION = "1.1.0";
+const USER_AGENT = `PCI643-Guard-CLI/${VERSION} (+https://pci643.cuhuuhoang.com)`;
+const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
+const HELP_URI = "https://pci643.cuhuuhoang.com/docs.html";
 
 const MONITORED_HEADER_KEYS = [
   "content-security-policy",
@@ -70,6 +72,334 @@ const VENDOR_RULES = [
   { pattern: /(^|\.)googletagmanager\.com$/i, category: "analytics-tracker", vendor: "Google Tag Manager", dynamicSriExempt: false, justification: "PENDING REVIEW — Tag manager on payment page can inject nested scripts." },
   { pattern: /(^|\.)google-analytics\.com$|(^|\.)facebook\.net$|(^|\.)hotjar\.com$|(^|\.)fullstory\.com$|(^|\.)clarity\.ms$|(^|\.)segment\.com$|(^|\.)mixpanel\.com$|(^|\.)intercom\.io$|(^|\.)hubspot\.com$/i, category: "analytics-tracker", vendor: "Analytics / Marketing Tracker", dynamicSriExempt: false, justification: "PENDING REVIEW — Third-party tracker on payment route; remove or justify." },
 ];
+
+export const SARIF_RULES = [
+  {
+    id: "PCI-DSS-6.4.3-UNAUTHORIZED-SCRIPT-ADDED",
+    name: "UnauthorizedPaymentScriptAdded",
+    shortDescription: { text: "Unauthorized payment-page script added (PCI-DSS v4.0.1 Req 6.4.3)" },
+    fullDescription: { text: "A script not present in the approved pci643-baseline/v1 inventory was detected on the payment page. PCI-DSS v4.0.1 Req 6.4.3 requires every payment-page script to be explicitly authorized with written business justification." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "error" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-6.4.3", "magecart"], precision: "high", "security-severity": "9.1" },
+  },
+  {
+    id: "PCI-DSS-11.6.1-SCRIPT-HASH-MODIFIED",
+    name: "PaymentScriptHashModified",
+    shortDescription: { text: "Payment-page script cryptographic hash mutated (PCI-DSS v4.0.1 Req 11.6.1)" },
+    fullDescription: { text: "The SHA-384/SHA-256 integrity digest of an authorized payment-page script changed unexpectedly compared to the signed baseline, indicating possible Magecart or supply-chain tampering." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "error" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-11.6.1", "tamper"], precision: "high", "security-severity": "9.5" },
+  },
+  {
+    id: "PCI-DSS-6.4.3-SCRIPT-SRI-CHANGED",
+    name: "PaymentScriptSriChanged",
+    shortDescription: { text: "Payment-page script SRI integrity attribute modified or stripped (PCI-DSS Req 6.4.3)" },
+    fullDescription: { text: "The declared Subresource Integrity (SRI) attribute on a payment-page script was modified or removed compared to the approved baseline." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "error" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-6.4.3", "sri"], precision: "high", "security-severity": "8.2" },
+  },
+  {
+    id: "PCI-DSS-6.4.3-SRI-MISMATCH",
+    name: "PaymentScriptSriMismatch",
+    shortDescription: { text: "Declared SRI hash does not match live script bytes (PCI-DSS Req 6.4.3)" },
+    fullDescription: { text: "The live bytes fetched for an external payment-page script do not match the declared SHA-384/SHA-256 Subresource Integrity attribute." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "error" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-6.4.3", "sri"], precision: "high", "security-severity": "9.3" },
+  },
+  {
+    id: "PCI-DSS-6.4.3-MISSING-SRI",
+    name: "PaymentScriptMissingSri",
+    shortDescription: { text: "Third-party payment-page script missing Subresource Integrity (PCI-DSS Req 6.4.3)" },
+    fullDescription: { text: "A static third-party script loaded on the payment page lacks an integrity attribute (SHA-384 SRI). Add SHA-384 SRI + crossorigin=\"anonymous\" or document a CSP compensating control." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "warning" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-6.4.3", "sri"], precision: "high", "security-severity": "6.5" },
+  },
+  {
+    id: "PCI-DSS-6.4.3-UNVERIFIED-SCRIPT",
+    name: "UnverifiedThirdPartyScript",
+    shortDescription: { text: "Unverified third-party or tracker script on payment page (PCI-DSS Req 6.4.3)" },
+    fullDescription: { text: "An analytics tracker or unrecognized third-party script was detected on the payment route. Remove unnecessary scripts or document written business justification per PCI-DSS Req 6.4.3." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "warning" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-6.4.3"], precision: "high", "security-severity": "7.2" },
+  },
+  {
+    id: "PCI-DSS-6.4.3-SCRIPT-REMOVED",
+    name: "PaymentScriptRemoved",
+    shortDescription: { text: "Previously inventoried payment-page script removed (PCI-DSS Req 6.4.3)" },
+    fullDescription: { text: "A script previously recorded in the baseline inventory is no longer loaded on the payment page. Update the baseline if this removal was intentional." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "note" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-6.4.3"], precision: "high", "security-severity": "2.0" },
+  },
+  {
+    id: "PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED",
+    name: "SecurityHeaderRemoved",
+    shortDescription: { text: "Security-impacting HTTP response header removed (PCI-DSS v4.0.1 Req 11.6.1)" },
+    fullDescription: { text: "A monitored security-impacting HTTP header (such as Content-Security-Policy, Strict-Transport-Security, X-Frame-Options, or X-Content-Type-Options) was stripped from the payment-page response." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "error" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-11.6.1", "headers"], precision: "high", "security-severity": "8.6" },
+  },
+  {
+    id: "PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED",
+    name: "SecurityHeaderModified",
+    shortDescription: { text: "Security-impacting HTTP response header modified (PCI-DSS v4.0.1 Req 11.6.1)" },
+    fullDescription: { text: "A monitored security-impacting HTTP response header changed compared to the authorized baseline. Verify the change ticket and re-baseline if intentional." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "warning" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-11.6.1", "headers"], precision: "high", "security-severity": "6.2" },
+  },
+  {
+    id: "PCI-DSS-11.6.1-SECURITY-HEADER-ADDED",
+    name: "SecurityHeaderAdded",
+    shortDescription: { text: "Security-impacting HTTP response header added (PCI-DSS v4.0.1 Req 11.6.1)" },
+    fullDescription: { text: "A new monitored HTTP security header appeared on the payment-page response. Record the updated header in your authorized baseline." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "note" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-11.6.1", "headers"], precision: "high", "security-severity": "1.0" },
+  },
+  {
+    id: "PCI-DSS-11.6.1-MISSING-SECURITY-HEADER",
+    name: "MissingSecurityHeader",
+    shortDescription: { text: "Critical payment-page HTTP security header missing (PCI-DSS v4.0.1 Req 11.6.1)" },
+    fullDescription: { text: "A critical security-impacting HTTP response header (CSP, HSTS, X-Frame-Options, or X-Content-Type-Options) is missing from the payment page." },
+    helpUri: HELP_URI,
+    defaultConfiguration: { level: "warning" },
+    properties: { tags: ["security", "pci-dss", "pci-dss-11.6.1", "headers"], precision: "high", "security-severity": "6.8" },
+  },
+];
+
+const CHANGE_CODE_TO_SARIF_RULE = {
+  UNAUTHORIZED_SCRIPT_ADDED: "PCI-DSS-6.4.3-UNAUTHORIZED-SCRIPT-ADDED",
+  SCRIPT_HASH_MODIFIED: "PCI-DSS-11.6.1-SCRIPT-HASH-MODIFIED",
+  SCRIPT_SRI_CHANGED: "PCI-DSS-6.4.3-SCRIPT-SRI-CHANGED",
+  SCRIPT_REMOVED: "PCI-DSS-6.4.3-SCRIPT-REMOVED",
+  SECURITY_HEADER_REMOVED: "PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED",
+  SECURITY_HEADER_MODIFIED: "PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED",
+  SECURITY_HEADER_ADDED: "PCI-DSS-11.6.1-SECURITY-HEADER-ADDED",
+};
+
+function severityToSarifLevel(severity) {
+  const s = String(severity || "").toLowerCase();
+  if (s === "critical" || s === "high") return "error";
+  if (s === "warning" || s === "warn") return "warning";
+  return "note";
+}
+
+function normalizeArtifactUri(filePath) {
+  if (!filePath) return "pci643-baseline.json";
+  const rel = path.isAbsolute(filePath) ? path.relative(process.cwd(), filePath) : filePath;
+  const cleaned = rel.replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/^\/+/, "");
+  if (!cleaned || cleaned.startsWith("..")) {
+    return path.basename(filePath) || "pci643-baseline.json";
+  }
+  return cleaned;
+}
+
+export function buildSarifFromDiff(diff, { targetUrl, artifactPath = "pci643-baseline.json", baselineFingerprint = "" } = {}) {
+  const artifactUri = normalizeArtifactUri(artifactPath);
+  const results = (diff.changes || []).map((c) => {
+    const ruleId = CHANGE_CODE_TO_SARIF_RULE[c.code] || "PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED";
+    const level = severityToSarifLevel(c.severity);
+    const details = [];
+    if (c.before) details.push(`before=${c.before}`);
+    if (c.after) details.push(`after=${c.after}`);
+    const detailSuffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+    const fpSeed = `${ruleId}|${targetUrl || ""}|${c.subject || ""}|${c.code || ""}`;
+    return {
+      ruleId,
+      level,
+      message: {
+        text: `[PCI-DSS v4.0.1 Req ${c.requirement}] ${c.code} on ${c.subject}: ${c.summary}${detailSuffix}`,
+      },
+      locations: [
+        {
+          physicalLocation: {
+            artifactLocation: { uri: artifactUri },
+            region: { startLine: 1 },
+          },
+          logicalLocations: [
+            {
+              name: String(c.subject || "payment-page"),
+              fullyQualifiedName: String(targetUrl || c.subject || "payment-page"),
+              kind: "resource",
+            },
+          ],
+        },
+      ],
+      partialFingerprints: {
+        primaryLocationLineHash: sha256Hex(fpSeed),
+      },
+      properties: {
+        requirement: c.requirement,
+        changeCode: c.code,
+        severity: c.severity,
+        targetUrl: targetUrl || null,
+        baselineFingerprint: baselineFingerprint || null,
+      },
+    };
+  });
+
+  return {
+    $schema: SARIF_SCHEMA,
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "PCI643 Guard",
+            informationUri: "https://pci643.cuhuuhoang.com",
+            version: VERSION,
+            rules: SARIF_RULES,
+          },
+        },
+        invocations: [
+          {
+            executionSuccessful: true,
+            endTimeUtc: diff.checkedAt || new Date().toISOString(),
+          },
+        ],
+        results,
+      },
+    ],
+  };
+}
+
+export function buildSarifFromScan(snapshot, { artifactPath = "pci643-baseline.json" } = {}) {
+  const artifactUri = normalizeArtifactUri(artifactPath);
+  const targetUrl = snapshot.finalUrl || snapshot.targetUrl || "payment-page";
+  const results = [];
+
+  for (const s of snapshot.scripts || []) {
+    if (s.executionScope !== "executable") continue;
+    const subj = s.kind === "external" && s.src ? s.src : `${s.id} (inline)`;
+    if (s.sriStatus === "mismatch") {
+      results.push({
+        ruleId: "PCI-DSS-6.4.3-SRI-MISMATCH",
+        level: "error",
+        message: { text: `[PCI-DSS v4.0.1 Req 6.4.3] SRI_MISMATCH on ${subj}: Declared SRI integrity does not match live script bytes.` },
+        locations: [
+          {
+            physicalLocation: { artifactLocation: { uri: artifactUri }, region: { startLine: 1 } },
+            logicalLocations: [{ name: subj, fullyQualifiedName: targetUrl, kind: "resource" }],
+          },
+        ],
+        partialFingerprints: { primaryLocationLineHash: sha256Hex(`PCI-DSS-6.4.3-SRI-MISMATCH|${targetUrl}|${subj}`) },
+      });
+    } else if (s.kind === "external" && s.category !== "first-party" && s.sriStatus === "missing") {
+      results.push({
+        ruleId: "PCI-DSS-6.4.3-MISSING-SRI",
+        level: "warning",
+        message: { text: `[PCI-DSS v4.0.1 Req 6.4.3] MISSING_SRI on ${subj}: Third-party script lacks SHA-384 Subresource Integrity.` },
+        locations: [
+          {
+            physicalLocation: { artifactLocation: { uri: artifactUri }, region: { startLine: 1 } },
+            logicalLocations: [{ name: subj, fullyQualifiedName: targetUrl, kind: "resource" }],
+          },
+        ],
+        partialFingerprints: { primaryLocationLineHash: sha256Hex(`PCI-DSS-6.4.3-MISSING-SRI|${targetUrl}|${subj}`) },
+      });
+    }
+
+    if (s.category === "analytics-tracker" || s.category === "unverified-third-party") {
+      results.push({
+        ruleId: "PCI-DSS-6.4.3-UNVERIFIED-SCRIPT",
+        level: s.category === "analytics-tracker" ? "error" : "warning",
+        message: { text: `[PCI-DSS v4.0.1 Req 6.4.3] ${s.category} script on ${subj}: ${s.businessJustification}` },
+        locations: [
+          {
+            physicalLocation: { artifactLocation: { uri: artifactUri }, region: { startLine: 1 } },
+            logicalLocations: [{ name: subj, fullyQualifiedName: targetUrl, kind: "resource" }],
+          },
+        ],
+        partialFingerprints: { primaryLocationLineHash: sha256Hex(`PCI-DSS-6.4.3-UNVERIFIED-SCRIPT|${targetUrl}|${subj}`) },
+      });
+    }
+  }
+
+  for (const h of CRITICAL_SECURITY_HEADERS) {
+    if (!snapshot.monitoredHeaders?.[h]) {
+      results.push({
+        ruleId: "PCI-DSS-11.6.1-MISSING-SECURITY-HEADER",
+        level: "warning",
+        message: { text: `[PCI-DSS v4.0.1 Req 11.6.1] Missing critical security header '${h}' on ${targetUrl}.` },
+        locations: [
+          {
+            physicalLocation: { artifactLocation: { uri: artifactUri }, region: { startLine: 1 } },
+            logicalLocations: [{ name: h, fullyQualifiedName: targetUrl, kind: "resource" }],
+          },
+        ],
+        partialFingerprints: { primaryLocationLineHash: sha256Hex(`PCI-DSS-11.6.1-MISSING-SECURITY-HEADER|${targetUrl}|${h}`) },
+      });
+    }
+  }
+
+  return {
+    $schema: SARIF_SCHEMA,
+    version: "2.1.0",
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: "PCI643 Guard",
+            informationUri: "https://pci643.cuhuuhoang.com",
+            version: VERSION,
+            rules: SARIF_RULES,
+          },
+        },
+        invocations: [
+          {
+            executionSuccessful: true,
+            endTimeUtc: snapshot.capturedAt || new Date().toISOString(),
+          },
+        ],
+        results,
+      },
+    ],
+  };
+}
+
+export function buildGitHubStepSummary(diff, current, { sarifPath = "" } = {}) {
+  const target = current.finalUrl || current.targetUrl || "payment-page";
+  const statusIcon = diff.verdict === "PASS" ? "PASS" : diff.verdict === "WARN" ? "WARN" : "TAMPER_DETECTED";
+  const lines = [
+    "## PCI643 Guard — PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Check",
+    "",
+    "| Metric | Value |",
+    "| :--- | :--- |",
+    `| **Verdict** | \`${statusIcon}\` (Exit \`${diff.exitCode}\`) |`,
+    `| **Target Payment Page** | \`${String(target).replace(/\|/g, "\\|")}\` |`,
+    `| **Current Baseline Fingerprint** | \`${current.baselineFingerprint || "n/a"}\` |`,
+    `| **Changes Summary** | ${diff.counts.totalChanges} total (${diff.counts.critical} critical, ${diff.counts.high} high, ${diff.counts.warning} warning, ${diff.counts.info} info) |`,
+  ];
+  if (sarifPath) {
+    lines.push(`| **SARIF 2.1.0 Report** | \`${String(sarifPath).replace(/\|/g, "\\|")}\` |`);
+  }
+  lines.push("");
+
+  if (diff.changes.length === 0) {
+    lines.push("Zero unauthorized script additions, hash mutations, or security-impacting HTTP header changes detected.");
+  } else {
+    lines.push("### Detected Integrity Findings");
+    lines.push("");
+    lines.push("| Severity | Req | SARIF Rule | Change Code | Subject | Summary |");
+    lines.push("| :--- | :--- | :--- | :--- | :--- | :--- |");
+    for (const c of diff.changes) {
+      const ruleId = CHANGE_CODE_TO_SARIF_RULE[c.code] || "PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED";
+      lines.push(
+        `| **${String(c.severity).toUpperCase()}** | Req ${c.requirement} | \`${ruleId}\` | \`${c.code}\` | \`${String(c.subject).replace(/\|/g, "\\|")}\` | ${String(c.summary).replace(/\|/g, "\\|")} |`
+      );
+    }
+  }
+  lines.push("");
+  return `${lines.join("\n")}\n`;
+}
 
 export function canonicalJson(value) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
@@ -531,32 +861,44 @@ function shouldFail(diff, failOn) {
   return diff.counts.critical > 0 || diff.counts.high > 0;
 }
 
+function writeTextFile(filePath, content) {
+  fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
+  fs.writeFileSync(filePath, content, "utf8");
+}
+
 async function main() {
   const { cmd, flags } = parseArgs(process.argv.slice(2));
+  if (cmd === "--version" || cmd === "-V" || flags.version) {
+    console.log(`pci643 ${VERSION}`);
+    process.exit(0);
+  }
   if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
     console.log(`pci643 v${VERSION} — PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Script & Header Integrity CLI
 Usage:
-  pci643 scan  --url <url> [--out baseline.json] [--csv inventory.csv] [--no-probe] [--allow-localhost]
-  pci643 init  --url <url> --out baseline.json [--csv inventory.csv] [--allow-localhost]
-  pci643 check --url <url> --baseline baseline.json [--fail-on critical|high|warn] [--webhook <url>] [--json] [--allow-localhost]
-  pci643 diff  --baseline a.json --current b.json [--fail-on critical|high|warn] [--json]`);
+  pci643 scan  --url <url> [--out baseline.json] [--csv inventory.csv] [--sarif [results.sarif]] [--no-probe] [--allow-localhost]
+  pci643 init  --url <url> --out baseline.json [--csv inventory.csv] [--sarif [results.sarif]] [--allow-localhost]
+  pci643 check --url <url> --baseline baseline.json [--fail-on critical|high|warn] [--sarif [results.sarif]] [--webhook <url>] [--json] [--allow-localhost]
+  pci643 diff  --baseline a.json --current b.json [--fail-on critical|high|warn] [--sarif [results.sarif]] [--json]`);
     process.exit(0);
   }
 
   const allowLocalhost = Boolean(flags["allow-localhost"]);
   const probeExternal = !Boolean(flags["no-probe"]);
+  const sarifOutPath = flags.sarif === true ? "pci643.sarif" : (typeof flags.sarif === "string" && flags.sarif.trim() ? flags.sarif.trim() : "");
 
   try {
     if (cmd === "scan" || cmd === "init") {
       if (!flags.url) throw new Error("Missing required --url <url>");
       const snap = await scanUrl(String(flags.url), { probeExternal, allowLocalhost });
       if (flags.out) {
-        fs.mkdirSync(path.dirname(path.resolve(String(flags.out))), { recursive: true });
-        fs.writeFileSync(String(flags.out), `${JSON.stringify(snap, null, 2)}\n`, "utf8");
+        writeTextFile(String(flags.out), `${JSON.stringify(snap, null, 2)}\n`);
       }
       if (flags.csv) {
-        fs.mkdirSync(path.dirname(path.resolve(String(flags.csv))), { recursive: true });
-        fs.writeFileSync(String(flags.csv), buildCsv(snap), "utf8");
+        writeTextFile(String(flags.csv), buildCsv(snap));
+      }
+      if (sarifOutPath) {
+        const sarif = buildSarifFromScan(snap, { artifactPath: flags.out ? String(flags.out) : "pci643-baseline.json" });
+        writeTextFile(sarifOutPath, `${JSON.stringify(sarif, null, 2)}\n`);
       }
       if (flags.json || !flags.out) {
         console.log(JSON.stringify(snap, null, 2));
@@ -565,6 +907,7 @@ Usage:
         console.log(`  Scripts: ${snap.scripts.filter((s) => s.executionScope === "executable").length} executable`);
         console.log(`  Baseline Fingerprint: ${snap.baselineFingerprint}`);
         console.log(`  Saved to: ${flags.out}`);
+        if (sarifOutPath) console.log(`  SARIF 2.1.0 written to: ${sarifOutPath}`);
       }
       process.exit(0);
     }
@@ -584,6 +927,15 @@ Usage:
       const diff = diffSnapshots(baseline, current);
       const failed = shouldFail(diff, flags["fail-on"]);
       diff.exitCode = failed ? 1 : 0;
+
+      if (sarifOutPath) {
+        const sarif = buildSarifFromDiff(diff, {
+          targetUrl: current.finalUrl || current.targetUrl || baseline.finalUrl || baseline.targetUrl,
+          artifactPath: String(flags.baseline),
+          baselineFingerprint: current.baselineFingerprint || "",
+        });
+        writeTextFile(sarifOutPath, `${JSON.stringify(sarif, null, 2)}\n`);
+      }
 
       if (flags.webhook && failed) {
         try {
@@ -612,24 +964,27 @@ Usage:
         for (const c of diff.changes) {
           console.log(`  - [${c.severity.toUpperCase()}][Req ${c.requirement}] ${c.code}: ${c.subject} — ${c.summary}`);
         }
+        if (sarifOutPath) {
+          console.log(`[pci643] SARIF 2.1.0 report written to: ${sarifOutPath}`);
+        }
       }
 
-      // GitHub Actions step outputs & summary when running inside Actions
+      // GitHub Actions step outputs & rich Markdown summary when running inside Actions
       if (process.env.GITHUB_OUTPUT) {
-        fs.appendFileSync(
-          process.env.GITHUB_OUTPUT,
-          `verdict=${diff.verdict}\nexit-code=${diff.exitCode}\nchanges-count=${diff.counts.totalChanges}\nbaseline-fingerprint=${current.baselineFingerprint}\n`
-        );
+        const outLines = [
+          `verdict=${diff.verdict}`,
+          `exit-code=${diff.exitCode}`,
+          `changes-count=${diff.counts.totalChanges}`,
+          `baseline-fingerprint=${current.baselineFingerprint}`,
+          `sarif-file=${sarifOutPath}`,
+        ];
+        fs.appendFileSync(process.env.GITHUB_OUTPUT, `${outLines.join("\n")}\n`);
       }
       if (process.env.GITHUB_STEP_SUMMARY) {
-        const lines = [
-          `## PCI643 Guard — PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Check`,
-          `- **Verdict:** \`${diff.verdict}\` (Exit \`${diff.exitCode}\`)`,
-          `- **Target:** \`${current.finalUrl || current.targetUrl}\``,
-          `- **Current Fingerprint:** \`${current.baselineFingerprint}\``,
-          `- **Changes:** ${diff.counts.totalChanges} (${diff.counts.critical} critical, ${diff.counts.high} high)`,
-        ];
-        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
+        fs.appendFileSync(
+          process.env.GITHUB_STEP_SUMMARY,
+          buildGitHubStepSummary(diff, current, { sarifPath: sarifOutPath })
+        );
       }
 
       process.exit(diff.exitCode);

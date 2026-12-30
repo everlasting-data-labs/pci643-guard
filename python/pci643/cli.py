@@ -1,7 +1,8 @@
 """Zero-dependency Python 3.10+ CLI for PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1.
 
 Shares the exact canonical SHA-256 baseline fingerprint schema (`pci643-baseline/v1`)
-with the Cloudflare Edge Scanner (https://pci643.cuhuuhoang.com) and Node.js CLI.
+and SARIF 2.1.0 Code Scanning rule mapping with the Cloudflare Edge Scanner
+(https://pci643.cuhuuhoang.com) and Node.js CLI.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from typing import Any
 from . import __version__
 
 USER_AGENT = f"PCI643-Guard-PyCLI/{__version__} (+https://pci643.cuhuuhoang.com)"
+SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+HELP_URI = "https://pci643.cuhuuhoang.com/docs.html"
 
 MONITORED_HEADER_KEYS = (
     "content-security-policy",
@@ -62,6 +65,140 @@ SCRIPT_RE = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", re.IGNORECASE
 COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 CSV_FORMULA_RE = re.compile(r"^[=+\-@\t\r]")
 
+SARIF_RULES: list[dict[str, Any]] = [
+    {
+        "id": "PCI-DSS-6.4.3-UNAUTHORIZED-SCRIPT-ADDED",
+        "name": "UnauthorizedPaymentScriptAdded",
+        "shortDescription": {"text": "Unauthorized payment-page script added (PCI-DSS v4.0.1 Req 6.4.3)"},
+        "fullDescription": {
+            "text": "A script not present in the approved pci643-baseline/v1 inventory was detected on the payment page. PCI-DSS v4.0.1 Req 6.4.3 requires every payment-page script to be explicitly authorized with written business justification."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "error"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-6.4.3", "magecart"], "precision": "high", "security-severity": "9.1"},
+    },
+    {
+        "id": "PCI-DSS-11.6.1-SCRIPT-HASH-MODIFIED",
+        "name": "PaymentScriptHashModified",
+        "shortDescription": {"text": "Payment-page script cryptographic hash mutated (PCI-DSS v4.0.1 Req 11.6.1)"},
+        "fullDescription": {
+            "text": "The SHA-384/SHA-256 integrity digest of an authorized payment-page script changed unexpectedly compared to the signed baseline, indicating possible Magecart or supply-chain tampering."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "error"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-11.6.1", "tamper"], "precision": "high", "security-severity": "9.5"},
+    },
+    {
+        "id": "PCI-DSS-6.4.3-SCRIPT-SRI-CHANGED",
+        "name": "PaymentScriptSriChanged",
+        "shortDescription": {"text": "Payment-page script SRI integrity attribute modified or stripped (PCI-DSS Req 6.4.3)"},
+        "fullDescription": {
+            "text": "The declared Subresource Integrity (SRI) attribute on a payment-page script was modified or removed compared to the approved baseline."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "error"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-6.4.3", "sri"], "precision": "high", "security-severity": "8.2"},
+    },
+    {
+        "id": "PCI-DSS-6.4.3-SRI-MISMATCH",
+        "name": "PaymentScriptSriMismatch",
+        "shortDescription": {"text": "Declared SRI hash does not match live script bytes (PCI-DSS Req 6.4.3)"},
+        "fullDescription": {
+            "text": "The live bytes fetched for an external payment-page script do not match the declared SHA-384/SHA-256 Subresource Integrity attribute."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "error"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-6.4.3", "sri"], "precision": "high", "security-severity": "9.3"},
+    },
+    {
+        "id": "PCI-DSS-6.4.3-MISSING-SRI",
+        "name": "PaymentScriptMissingSri",
+        "shortDescription": {"text": "Third-party payment-page script missing Subresource Integrity (PCI-DSS Req 6.4.3)"},
+        "fullDescription": {
+            "text": 'A static third-party script loaded on the payment page lacks an integrity attribute (SHA-384 SRI). Add SHA-384 SRI + crossorigin="anonymous" or document a CSP compensating control.'
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "warning"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-6.4.3", "sri"], "precision": "high", "security-severity": "6.5"},
+    },
+    {
+        "id": "PCI-DSS-6.4.3-UNVERIFIED-SCRIPT",
+        "name": "UnverifiedThirdPartyScript",
+        "shortDescription": {"text": "Unverified third-party or tracker script on payment page (PCI-DSS Req 6.4.3)"},
+        "fullDescription": {
+            "text": "An analytics tracker or unrecognized third-party script was detected on the payment route. Remove unnecessary scripts or document written business justification per PCI-DSS Req 6.4.3."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "warning"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-6.4.3"], "precision": "high", "security-severity": "7.2"},
+    },
+    {
+        "id": "PCI-DSS-6.4.3-SCRIPT-REMOVED",
+        "name": "PaymentScriptRemoved",
+        "shortDescription": {"text": "Previously inventoried payment-page script removed (PCI-DSS Req 6.4.3)"},
+        "fullDescription": {
+            "text": "A script previously recorded in the baseline inventory is no longer loaded on the payment page. Update the baseline if this removal was intentional."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "note"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-6.4.3"], "precision": "high", "security-severity": "2.0"},
+    },
+    {
+        "id": "PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED",
+        "name": "SecurityHeaderRemoved",
+        "shortDescription": {"text": "Security-impacting HTTP response header removed (PCI-DSS v4.0.1 Req 11.6.1)"},
+        "fullDescription": {
+            "text": "A monitored security-impacting HTTP header (such as Content-Security-Policy, Strict-Transport-Security, X-Frame-Options, or X-Content-Type-Options) was stripped from the payment-page response."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "error"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-11.6.1", "headers"], "precision": "high", "security-severity": "8.6"},
+    },
+    {
+        "id": "PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED",
+        "name": "SecurityHeaderModified",
+        "shortDescription": {"text": "Security-impacting HTTP response header modified (PCI-DSS v4.0.1 Req 11.6.1)"},
+        "fullDescription": {
+            "text": "A monitored security-impacting HTTP response header changed compared to the authorized baseline. Verify the change ticket and re-baseline if intentional."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "warning"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-11.6.1", "headers"], "precision": "high", "security-severity": "6.2"},
+    },
+    {
+        "id": "PCI-DSS-11.6.1-SECURITY-HEADER-ADDED",
+        "name": "SecurityHeaderAdded",
+        "shortDescription": {"text": "Security-impacting HTTP response header added (PCI-DSS v4.0.1 Req 11.6.1)"},
+        "fullDescription": {
+            "text": "A new monitored HTTP security header appeared on the payment-page response. Record the updated header in your authorized baseline."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "note"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-11.6.1", "headers"], "precision": "high", "security-severity": "1.0"},
+    },
+    {
+        "id": "PCI-DSS-11.6.1-MISSING-SECURITY-HEADER",
+        "name": "MissingSecurityHeader",
+        "shortDescription": {"text": "Critical payment-page HTTP security header missing (PCI-DSS v4.0.1 Req 11.6.1)"},
+        "fullDescription": {
+            "text": "A critical security-impacting HTTP response header (CSP, HSTS, X-Frame-Options, or X-Content-Type-Options) is missing from the payment page."
+        },
+        "helpUri": HELP_URI,
+        "defaultConfiguration": {"level": "warning"},
+        "properties": {"tags": ["security", "pci-dss", "pci-dss-11.6.1", "headers"], "precision": "high", "security-severity": "6.8"},
+    },
+]
+
+CHANGE_CODE_TO_SARIF_RULE: dict[str, str] = {
+    "UNAUTHORIZED_SCRIPT_ADDED": "PCI-DSS-6.4.3-UNAUTHORIZED-SCRIPT-ADDED",
+    "SCRIPT_HASH_MODIFIED": "PCI-DSS-11.6.1-SCRIPT-HASH-MODIFIED",
+    "SCRIPT_SRI_CHANGED": "PCI-DSS-6.4.3-SCRIPT-SRI-CHANGED",
+    "SCRIPT_REMOVED": "PCI-DSS-6.4.3-SCRIPT-REMOVED",
+    "SECURITY_HEADER_REMOVED": "PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED",
+    "SECURITY_HEADER_MODIFIED": "PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED",
+    "SECURITY_HEADER_ADDED": "PCI-DSS-11.6.1-SECURITY-HEADER-ADDED",
+}
+
 
 def canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -70,6 +207,222 @@ def canonical_json(value: Any) -> str:
 def _sha256_hex(data: bytes | str) -> str:
     b = data.encode("utf-8") if isinstance(data, str) else data
     return hashlib.sha256(b).hexdigest()
+
+
+def _severity_to_sarif_level(severity: str) -> str:
+    s = (severity or "").lower()
+    if s in ("critical", "high"):
+        return "error"
+    if s in ("warning", "warn"):
+        return "warning"
+    return "note"
+
+
+def _normalize_artifact_uri(file_path: str | None) -> str:
+    if not file_path:
+        return "pci643-baseline.json"
+    rel = os.path.relpath(file_path, os.getcwd()) if os.path.isabs(file_path) else file_path
+    cleaned = rel.replace("\\", "/").lstrip("./").lstrip("/")
+    if not cleaned or cleaned.startswith(".."):
+        return os.path.basename(file_path) or "pci643-baseline.json"
+    return cleaned
+
+
+def build_sarif_from_diff(
+    diff: dict[str, Any],
+    target_url: str | None = None,
+    artifact_path: str | None = "pci643-baseline.json",
+    baseline_fingerprint: str | None = None,
+) -> dict[str, Any]:
+    artifact_uri = _normalize_artifact_uri(artifact_path)
+    results: list[dict[str, Any]] = []
+    for c in diff.get("changes", []):
+        rule_id = CHANGE_CODE_TO_SARIF_RULE.get(c["code"], "PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED")
+        level = _severity_to_sarif_level(c.get("severity", "warning"))
+        details: list[str] = []
+        if c.get("before"):
+            details.append(f"before={c['before']}")
+        if c.get("after"):
+            details.append(f"after={c['after']}")
+        suffix = f" ({', '.join(details)})" if details else ""
+        subj = str(c.get("subject") or "payment-page")
+        fp_seed = f"{rule_id}|{target_url or ''}|{subj}|{c.get('code', '')}"
+        results.append(
+            {
+                "ruleId": rule_id,
+                "level": level,
+                "message": {
+                    "text": f"[PCI-DSS v4.0.1 Req {c.get('requirement')}] {c.get('code')} on {subj}: {c.get('summary')}{suffix}"
+                },
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": artifact_uri},
+                            "region": {"startLine": 1},
+                        },
+                        "logicalLocations": [
+                            {
+                                "name": subj,
+                                "fullyQualifiedName": str(target_url or subj),
+                                "kind": "resource",
+                            }
+                        ],
+                    }
+                ],
+                "partialFingerprints": {"primaryLocationLineHash": _sha256_hex(fp_seed)},
+                "properties": {
+                    "requirement": c.get("requirement"),
+                    "changeCode": c.get("code"),
+                    "severity": c.get("severity"),
+                    "targetUrl": target_url,
+                    "baselineFingerprint": baseline_fingerprint,
+                },
+            }
+        )
+
+    return {
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "PCI643 Guard",
+                        "informationUri": "https://pci643.cuhuuhoang.com",
+                        "version": __version__,
+                        "rules": SARIF_RULES,
+                    }
+                },
+                "invocations": [
+                    {
+                        "executionSuccessful": True,
+                        "endTimeUtc": diff.get("checkedAt")
+                        or dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                    }
+                ],
+                "results": results,
+            }
+        ],
+    }
+
+
+def build_sarif_from_scan(
+    snapshot: dict[str, Any],
+    artifact_path: str | None = "pci643-baseline.json",
+) -> dict[str, Any]:
+    artifact_uri = _normalize_artifact_uri(artifact_path)
+    target_url = str(snapshot.get("finalUrl") or snapshot.get("targetUrl") or "payment-page")
+    results: list[dict[str, Any]] = []
+
+    for s in snapshot.get("scripts", []):
+        if s.get("executionScope") != "executable":
+            continue
+        subj = str(s["src"]) if s.get("kind") == "external" and s.get("src") else f"{s.get('id')} (inline)"
+        if s.get("sriStatus") == "mismatch":
+            results.append(
+                {
+                    "ruleId": "PCI-DSS-6.4.3-SRI-MISMATCH",
+                    "level": "error",
+                    "message": {
+                        "text": f"[PCI-DSS v4.0.1 Req 6.4.3] SRI_MISMATCH on {subj}: Declared SRI integrity does not match live script bytes."
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {"artifactLocation": {"uri": artifact_uri}, "region": {"startLine": 1}},
+                            "logicalLocations": [{"name": subj, "fullyQualifiedName": target_url, "kind": "resource"}],
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "primaryLocationLineHash": _sha256_hex(f"PCI-DSS-6.4.3-SRI-MISMATCH|{target_url}|{subj}")
+                    },
+                }
+            )
+        elif s.get("kind") == "external" and s.get("category") != "first-party" and s.get("sriStatus") == "missing":
+            results.append(
+                {
+                    "ruleId": "PCI-DSS-6.4.3-MISSING-SRI",
+                    "level": "warning",
+                    "message": {
+                        "text": f"[PCI-DSS v4.0.1 Req 6.4.3] MISSING_SRI on {subj}: Third-party script lacks SHA-384 Subresource Integrity."
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {"artifactLocation": {"uri": artifact_uri}, "region": {"startLine": 1}},
+                            "logicalLocations": [{"name": subj, "fullyQualifiedName": target_url, "kind": "resource"}],
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "primaryLocationLineHash": _sha256_hex(f"PCI-DSS-6.4.3-MISSING-SRI|{target_url}|{subj}")
+                    },
+                }
+            )
+
+        if s.get("category") in ("analytics-tracker", "unverified-third-party"):
+            results.append(
+                {
+                    "ruleId": "PCI-DSS-6.4.3-UNVERIFIED-SCRIPT",
+                    "level": "error" if s.get("category") == "analytics-tracker" else "warning",
+                    "message": {
+                        "text": f"[PCI-DSS v4.0.1 Req 6.4.3] {s.get('category')} script on {subj}: {s.get('businessJustification')}"
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {"artifactLocation": {"uri": artifact_uri}, "region": {"startLine": 1}},
+                            "logicalLocations": [{"name": subj, "fullyQualifiedName": target_url, "kind": "resource"}],
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "primaryLocationLineHash": _sha256_hex(f"PCI-DSS-6.4.3-UNVERIFIED-SCRIPT|{target_url}|{subj}")
+                    },
+                }
+            )
+
+    headers = snapshot.get("monitoredHeaders") or {}
+    for h in sorted(CRITICAL_SECURITY_HEADERS):
+        if not headers.get(h):
+            results.append(
+                {
+                    "ruleId": "PCI-DSS-11.6.1-MISSING-SECURITY-HEADER",
+                    "level": "warning",
+                    "message": {
+                        "text": f"[PCI-DSS v4.0.1 Req 11.6.1] Missing critical security header '{h}' on {target_url}."
+                    },
+                    "locations": [
+                        {
+                            "physicalLocation": {"artifactLocation": {"uri": artifact_uri}, "region": {"startLine": 1}},
+                            "logicalLocations": [{"name": h, "fullyQualifiedName": target_url, "kind": "resource"}],
+                        }
+                    ],
+                    "partialFingerprints": {
+                        "primaryLocationLineHash": _sha256_hex(f"PCI-DSS-11.6.1-MISSING-SECURITY-HEADER|{target_url}|{h}")
+                    },
+                }
+            )
+
+    return {
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "PCI643 Guard",
+                        "informationUri": "https://pci643.cuhuuhoang.com",
+                        "version": __version__,
+                        "rules": SARIF_RULES,
+                    }
+                },
+                "invocations": [
+                    {
+                        "executionSuccessful": True,
+                        "endTimeUtc": snapshot.get("capturedAt")
+                        or dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                    }
+                ],
+                "results": results,
+            }
+        ],
+    }
 
 
 def _compute_hashes(data: bytes) -> dict[str, str]:
@@ -352,6 +705,8 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
                     "requirement": "6.4.3",
                     "subject": subj,
                     "summary": "New unauthorized script detected.",
+                    "before": None,
+                    "after": curr.get("sha384") or curr.get("sha256") or sid,
                 }
             )
             continue
@@ -365,6 +720,8 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
                     "requirement": "11.6.1",
                     "subject": subj,
                     "summary": "Script cryptographic hash mutated.",
+                    "before": p_hash,
+                    "after": c_hash,
                 }
             )
         if prev.get("declaredIntegrity") != curr.get("declaredIntegrity"):
@@ -375,6 +732,8 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
                     "requirement": "6.4.3",
                     "subject": subj,
                     "summary": "Declared SRI integrity changed or removed.",
+                    "before": prev.get("declaredIntegrity") or "(none)",
+                    "after": curr.get("declaredIntegrity") or "(none)",
                 }
             )
 
@@ -388,6 +747,8 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
                     "requirement": "6.4.3",
                     "subject": subj,
                     "summary": "Previously inventoried script removed.",
+                    "before": prev.get("sha384") or prev.get("sha256") or sid,
+                    "after": None,
                 }
             )
 
@@ -406,6 +767,8 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
                     "requirement": "11.6.1",
                     "subject": k,
                     "summary": f"Header '{k}' removed.",
+                    "before": before,
+                    "after": None,
                 }
             )
         elif not before and after:
@@ -416,6 +779,8 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
                     "requirement": "11.6.1",
                     "subject": k,
                     "summary": f"Header '{k}' added.",
+                    "before": None,
+                    "after": after,
                 }
             )
         else:
@@ -426,6 +791,8 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
                     "requirement": "11.6.1",
                     "subject": k,
                     "summary": f"Header '{k}' modified.",
+                    "before": before,
+                    "after": after,
                 }
             )
 
@@ -445,6 +812,7 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
         "fingerprintMatch": baseline.get("baselineFingerprint") == current.get("baselineFingerprint") and not changes,
         "counts": {"totalChanges": len(changes), "critical": crit, "high": high, "warning": warn, "info": info},
         "changes": changes,
+        "checkedAt": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
     }
 
 
@@ -515,7 +883,7 @@ def _ensure_parent_dir(file_path: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="pci643",
-        description="PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Payment-Page Script & Header Integrity CLI",
+        description="PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Payment-Page Script & Header Integrity CLI (SARIF 2.1.0 Code Scanning Ready)",
     )
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -525,6 +893,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--url", required=True)
         p.add_argument("--out")
         p.add_argument("--csv")
+        p.add_argument("--sarif", nargs="?", const="pci643.sarif", default=None, help="Write SARIF 2.1.0 report (default: pci643.sarif)")
         p.add_argument("--no-probe", action="store_true")
         p.add_argument("--allow-localhost", action="store_true")
 
@@ -532,6 +901,7 @@ def main(argv: list[str] | None = None) -> int:
     pc.add_argument("--url", required=True)
     pc.add_argument("--baseline", required=True)
     pc.add_argument("--fail-on", choices=("critical", "high", "warn"), default="high")
+    pc.add_argument("--sarif", nargs="?", const="pci643.sarif", default=None, help="Write SARIF 2.1.0 report (default: pci643.sarif)")
     pc.add_argument("--no-probe", action="store_true")
     pc.add_argument("--allow-localhost", action="store_true")
     pc.add_argument("--json", action="store_true")
@@ -540,6 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     pd.add_argument("--baseline", required=True)
     pd.add_argument("--current", required=True)
     pd.add_argument("--fail-on", choices=("critical", "high", "warn"), default="high")
+    pd.add_argument("--sarif", nargs="?", const="pci643.sarif", default=None, help="Write SARIF 2.1.0 report (default: pci643.sarif)")
     pd.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -555,8 +926,16 @@ def main(argv: list[str] | None = None) -> int:
                 _ensure_parent_dir(args.csv)
                 with open(args.csv, "w", encoding="utf-8", newline="") as fh:
                     fh.write(build_csv(snap))
+            if args.sarif:
+                sarif = build_sarif_from_scan(snap, artifact_path=args.out or "pci643-baseline.json")
+                _ensure_parent_dir(args.sarif)
+                with open(args.sarif, "w", encoding="utf-8") as fh:
+                    json.dump(sarif, fh, indent=2)
+                    fh.write("\n")
             if args.out:
                 print(f"[pci643] Baseline saved to {args.out} ({snap['baselineFingerprint']})")
+                if args.sarif:
+                    print(f"[pci643] SARIF 2.1.0 report written to {args.sarif}")
             else:
                 print(json.dumps(snap, indent=2))
             return 0
@@ -570,12 +949,25 @@ def main(argv: list[str] | None = None) -> int:
             current = scan_url(args.url, probe_external=not args.no_probe, allow_localhost=args.allow_localhost)
         res = diff_snapshots(baseline, current)
         res["exitCode"] = 1 if _should_fail(res, args.fail_on) else 0
+        if args.sarif:
+            sarif = build_sarif_from_diff(
+                res,
+                target_url=current.get("finalUrl") or current.get("targetUrl") or baseline.get("finalUrl"),
+                artifact_path=args.baseline,
+                baseline_fingerprint=current.get("baselineFingerprint"),
+            )
+            _ensure_parent_dir(args.sarif)
+            with open(args.sarif, "w", encoding="utf-8") as fh:
+                json.dump(sarif, fh, indent=2)
+                fh.write("\n")
         if args.json:
             print(json.dumps(res, indent=2))
         else:
             print(f"[pci643] Verdict: {res['verdict']} (exit {res['exitCode']}) | Changes: {res['counts']['totalChanges']}")
             for c in res["changes"]:
                 print(f"  - [{c['severity'].upper()}][Req {c['requirement']}] {c['code']}: {c['subject']}")
+            if args.sarif:
+                print(f"[pci643] SARIF 2.1.0 report written to {args.sarif}")
         return int(res["exitCode"])
     except Exception as exc:
         print(f"[pci643] ERROR: {exc}", file=sys.stderr)

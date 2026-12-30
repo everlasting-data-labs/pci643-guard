@@ -1,23 +1,77 @@
 # PCI643 Guard — Open-Source PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 CLI & GitHub Action
 
-Zero-dependency payment-page `<script>` inventory (external + inline SHA-384/SHA-256 hashes, SRI verification, payment processor vs tracker classification) and HTTP security header baseline tamper detection (`pci643-baseline/v1`).
+**GitHub Code Scanning Ready (SARIF 2.1.0)** · Zero-dependency payment-page `<script>` inventory (external + inline SHA-384/SHA-256 hashes, SRI verification, payment processor vs tracker classification) and HTTP security header baseline tamper detection (`pci643-baseline/v1`).
 
-Live Edge Scanner & QSA Evidence Pack Generator: **[https://pci643.cuhuuhoang.com](https://pci643.cuhuuhoang.com)**
+Live Edge Scanner, Live SVG Badges & 5-Folder QSA Audit Binder: **[https://pci643.cuhuuhoang.com](https://pci643.cuhuuhoang.com)**
+
+## GitHub Code Scanning Ready (SARIF 2.1.0)
+
+Native **SARIF 2.1.0** (`$schema`, `version: "2.1.0"`, `PCI-DSS-6.4.3-*` & `PCI-DSS-11.6.1-*` rules) pushes unauthorized script additions, script hash mutations, SRI tampering, and stripped CSP/HSTS headers directly into **GitHub Security -> Code Scanning Alerts** alongside rich `$GITHUB_STEP_SUMMARY` Markdown tables.
+
+### Option A: One-Step GitHub Action with Built-In SARIF Upload
+
+```yaml
+name: PCI-DSS 6.4.3 & 11.6.1 Payment Page Guard
+on:
+  schedule:
+    - cron: "0 * * * *" # Hourly Req 11.6.1 tamper detection (exceeds 7-day minimum)
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write # Required for GitHub Code Scanning SARIF upload
+
+jobs:
+  pci643-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify payment-page scripts & headers (SARIF 2.1.0)
+        uses: everlasting-data-labs/pci643-guard@v1
+        with:
+          url: "https://checkout.yourdomain.com/pay"
+          baseline: ".pci643/checkout-baseline.json"
+          fail-on: "high"
+          sarif-file: "pci643-results.sarif"
+          upload-sarif: "true"
+          webhook-url: ${{ secrets.PCI_ALERT_WEBHOOK_URL }}
+```
+
+### Option B: Explicit `github/codeql-action/upload-sarif@v3` Step
+
+```yaml
+- id: pci643
+  continue-on-error: true
+  uses: everlasting-data-labs/pci643-guard@v1
+  with:
+    url: "https://checkout.yourdomain.com/pay"
+    baseline: ".pci643/checkout-baseline.json"
+    sarif-file: "pci643-results.sarif"
+
+- uses: github/codeql-action/upload-sarif@v3
+  if: always()
+  with:
+    sarif_file: ${{ steps.pci643.outputs.sarif-file }}
+```
 
 ## Quickstart (Node.js >= 20, Zero Dependencies)
 
 ```bash
-# 1. Capture authorized Req 6.4.3 & 11.6.1 baseline + QSA script inventory CSV
+# 1. Capture authorized Req 6.4.3 & 11.6.1 baseline + QSA script inventory CSV + SARIF 2.1.0
 node bin/pci643.mjs init \
   --url https://checkout.yourdomain.com/pay \
   --out .pci643/checkout-baseline.json \
-  --csv .pci643/script-inventory.csv
+  --csv .pci643/script-inventory.csv \
+  --sarif pci643-scan.sarif
 
-# 2. Verify live payment page against baseline (exits 1 on tamper!)
+# 2. Verify live payment page against baseline (exits 1 on tamper + emits SARIF 2.1.0!)
 node bin/pci643.mjs check \
   --url https://checkout.yourdomain.com/pay \
   --baseline .pci643/checkout-baseline.json \
   --fail-on high \
+  --sarif pci643-results.sarif \
   --webhook "$SLACK_WEBHOOK_URL"
 ```
 
@@ -27,33 +81,36 @@ node bin/pci643.mjs check \
 # Install from PyPI
 pip install pci643
 
-# Capture authorized baseline + QSA CSV inventory
+# Capture authorized baseline + QSA CSV inventory + SARIF 2.1.0
 pci643 init \
   --url https://checkout.yourdomain.com/pay \
   --out .pci643/checkout-baseline.json \
-  --csv .pci643/script-inventory.csv
+  --csv .pci643/script-inventory.csv \
+  --sarif pci643-scan.sarif
 
-# Verify live payment page against baseline (exits 1 on tamper!)
+# Verify live payment page against baseline (exits 1 on tamper + writes SARIF 2.1.0!)
 pci643 check \
   --url https://checkout.yourdomain.com/pay \
   --baseline .pci643/checkout-baseline.json \
-  --fail-on high
-
-# Or run directly from source without installing
-PYTHONPATH=python python3 -m pci643 init --url https://checkout.yourdomain.com/pay --out baseline.json
-PYTHONPATH=python python3 -m pci643 check --url https://checkout.yourdomain.com/pay --baseline baseline.json
+  --fail-on high \
+  --sarif pci643-results.sarif
 ```
 
-## GitHub Action (Hourly Req 11.6.1 Cron + PR Gate)
+## Embed a Live PCI 6.4.3 Trust Badge in Your README
 
-```yaml
-- uses: everlasting-data-labs/pci643-guard@v1
-  with:
-    url: "https://checkout.yourdomain.com/pay"
-    baseline: ".pci643/checkout-baseline.json"
-    fail-on: "high"
-    webhook-url: ${{ secrets.PCI_ALERT_WEBHOOK_URL }}
+```markdown
+[![PCI 6.4.3](https://pci643.cuhuuhoang.com/api/badge.svg?url=https%3A%2F%2Fcheckout.yourdomain.com%2Fpay)](https://pci643.cuhuuhoang.com/?url=https%3A%2F%2Fcheckout.yourdomain.com%2Fpay)
 ```
+
+## SARIF 2.1.0 Rule IDs
+- `PCI-DSS-6.4.3-UNAUTHORIZED-SCRIPT-ADDED` (`error`) — Unauthorized script injected onto payment page
+- `PCI-DSS-11.6.1-SCRIPT-HASH-MODIFIED` (`error`) — Script SHA-384/SHA-256 hash mutated since baseline
+- `PCI-DSS-6.4.3-SCRIPT-SRI-CHANGED` (`error`) — SRI integrity attribute modified or stripped
+- `PCI-DSS-6.4.3-SRI-MISMATCH` (`error`) — Live script bytes do not match declared SRI hash
+- `PCI-DSS-6.4.3-MISSING-SRI` (`warning`) — Static third-party script missing SHA-384 SRI
+- `PCI-DSS-6.4.3-UNVERIFIED-SCRIPT` (`warning`/`error`) — Analytics tracker or unverified third-party script
+- `PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED` (`error`) — Security-impacting HTTP header removed
+- `PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED` (`warning`/`error`) — Security-impacting HTTP header altered
 
 ## License
 MIT — Everlasting Data Labs / Everlasting Studio
