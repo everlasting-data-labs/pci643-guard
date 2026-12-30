@@ -22,7 +22,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 const USER_AGENT = "PCI643-Guard-CLI/1.0 (+https://pci643.cuhuuhoang.com)";
 
 const MONITORED_HEADER_KEYS = [

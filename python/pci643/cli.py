@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import socket
 import sys
@@ -20,7 +21,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-USER_AGENT = "PCI643-Guard-PyCLI/1.0 (+https://pci643.cuhuuhoang.com)"
+from . import __version__
+
+USER_AGENT = f"PCI643-Guard-PyCLI/{__version__} (+https://pci643.cuhuuhoang.com)"
 
 MONITORED_HEADER_KEYS = (
     "content-security-policy",
@@ -53,8 +56,11 @@ NON_EXECUTABLE_TYPES = {
     "application/octet-stream",
 }
 
+CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
 SCRIPT_RE = re.compile(r"<script\b([^>]*)>([\s\S]*?)</script\s*>", re.IGNORECASE)
 COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+CSV_FORMULA_RE = re.compile(r"^[=+\-@\t\r]")
 
 
 def canonical_json(value: Any) -> str:
@@ -81,7 +87,21 @@ def _is_blocked_ip(ip_str: str) -> bool:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return True
-    return not addr.is_global
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if isinstance(addr, ipaddress.IPv4Address) and addr in CGNAT_NET:
+        return True
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+        or not addr.is_global
+    ):
+        return True
+    return False
 
 
 def _assert_safe_url(raw_url: str, allow_localhost: bool = False) -> urllib.parse.ParseResult:
@@ -95,7 +115,9 @@ def _assert_safe_url(raw_url: str, allow_localhost: bool = False) -> urllib.pars
         raise ValueError("Missing hostname.")
     if allow_localhost:
         return parsed
-    if host in ("localhost", "metadata.google.internal") or host.endswith((".local", ".internal", ".localhost")):
+    if host in ("localhost", "metadata.google.internal") or host.endswith(
+        (".local", ".internal", ".localhost", ".nip.io", ".sslip.io")
+    ):
         raise ValueError(f"Blocked internal host: {host} (use --allow-localhost for staging)")
     try:
         ipaddress.ip_address(host)
@@ -121,12 +143,23 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _safe_fetch(raw_url: str, allow_localhost: bool = False, max_bytes: int = 768 * 1024, timeout: float = 8.0) -> tuple[str, int, dict[str, str], bytes]:
+def _safe_fetch(
+    raw_url: str,
+    allow_localhost: bool = False,
+    max_bytes: int = 768 * 1024,
+    timeout: float = 8.0,
+) -> tuple[str, int, dict[str, str], bytes]:
     current = raw_url
     opener = urllib.request.build_opener(_NoRedirect())
     for hop in range(6):
         _assert_safe_url(current, allow_localhost=allow_localhost)
-        req = urllib.request.Request(current, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/javascript,*/*;q=0.8"})
+        req = urllib.request.Request(
+            current,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "text/html,application/javascript,*/*;q=0.8",
+            },
+        )
         try:
             with opener.open(req, timeout=timeout) as resp:
                 status = resp.status
@@ -156,14 +189,23 @@ def _classify_scope(type_attr: str | None) -> str:
     if not type_attr:
         return "executable"
     norm = type_attr.split(";")[0].strip().lower()
-    if not norm or norm in ("text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript", "module"):
+    if not norm or norm in (
+        "text/javascript",
+        "application/javascript",
+        "application/ecmascript",
+        "text/ecmascript",
+        "module",
+    ):
         return "executable"
     if norm in NON_EXECUTABLE_TYPES or norm.endswith(("+json", "+xml")):
         return "data-block"
     return "executable"
 
 
-def compute_baseline_fingerprints(scripts: list[dict[str, Any]], monitored_headers: dict[str, str | None]) -> dict[str, str]:
+def compute_baseline_fingerprints(
+    scripts: list[dict[str, Any]],
+    monitored_headers: dict[str, str | None],
+) -> dict[str, str]:
     canonical_scripts = [
         {
             "declaredIntegrity": s.get("declaredIntegrity"),
@@ -178,7 +220,11 @@ def compute_baseline_fingerprints(scripts: list[dict[str, Any]], monitored_heade
     ]
     canonical_scripts.sort(key=lambda x: f"{x['id']}|{x['sha384'] or ''}|{x['sha256'] or ''}")
     canonical_headers = {
-        k: (monitored_headers.get(k).strip() if isinstance(monitored_headers.get(k), str) and monitored_headers.get(k).strip() else None)
+        k: (
+            monitored_headers.get(k).strip()
+            if isinstance(monitored_headers.get(k), str) and monitored_headers.get(k).strip()
+            else None
+        )
         for k in MONITORED_HEADER_KEYS
     }
     scripts_fp = f"sha256:{_sha256_hex(canonical_json(canonical_scripts))}"
@@ -221,7 +267,12 @@ def scan_url(target_url: str, probe_external: bool = True, allow_localhost: bool
             sri_status = "missing" if scope == "executable" else "not-applicable"
             if probe_external and scope == "executable" and resolved.startswith(("http://", "https://")):
                 try:
-                    _, ext_status, _, ext_bytes = _safe_fetch(resolved, allow_localhost=allow_localhost, max_bytes=256 * 1024, timeout=5.0)
+                    _, ext_status, _, ext_bytes = _safe_fetch(
+                        resolved,
+                        allow_localhost=allow_localhost,
+                        max_bytes=256 * 1024,
+                        timeout=5.0,
+                    )
                     if 200 <= ext_status < 300 and ext_bytes:
                         h = _compute_hashes(ext_bytes)
                         sha256, sha384 = h["sha256"], h["sha384"]
@@ -294,19 +345,51 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
         prev = base_scripts.get(sid)
         subj = curr["src"] if curr["kind"] == "external" and curr.get("src") else f"{sid} (inline)"
         if not prev:
-            changes.append({"code": "UNAUTHORIZED_SCRIPT_ADDED", "severity": "critical", "requirement": "6.4.3", "subject": subj, "summary": "New unauthorized script detected."})
+            changes.append(
+                {
+                    "code": "UNAUTHORIZED_SCRIPT_ADDED",
+                    "severity": "critical",
+                    "requirement": "6.4.3",
+                    "subject": subj,
+                    "summary": "New unauthorized script detected.",
+                }
+            )
             continue
         p_hash = prev.get("sha384") or prev.get("sha256")
         c_hash = curr.get("sha384") or curr.get("sha256")
         if p_hash and c_hash and p_hash != c_hash:
-            changes.append({"code": "SCRIPT_HASH_MODIFIED", "severity": "critical", "requirement": "11.6.1", "subject": subj, "summary": "Script cryptographic hash mutated."})
+            changes.append(
+                {
+                    "code": "SCRIPT_HASH_MODIFIED",
+                    "severity": "critical",
+                    "requirement": "11.6.1",
+                    "subject": subj,
+                    "summary": "Script cryptographic hash mutated.",
+                }
+            )
         if prev.get("declaredIntegrity") != curr.get("declaredIntegrity"):
-            changes.append({"code": "SCRIPT_SRI_CHANGED", "severity": "critical" if prev.get("declaredIntegrity") and not curr.get("declaredIntegrity") else "high", "requirement": "6.4.3", "subject": subj, "summary": "Declared SRI integrity changed or removed."})
+            changes.append(
+                {
+                    "code": "SCRIPT_SRI_CHANGED",
+                    "severity": "critical" if prev.get("declaredIntegrity") and not curr.get("declaredIntegrity") else "high",
+                    "requirement": "6.4.3",
+                    "subject": subj,
+                    "summary": "Declared SRI integrity changed or removed.",
+                }
+            )
 
     for sid, prev in base_scripts.items():
         if sid not in curr_scripts:
             subj = prev["src"] if prev["kind"] == "external" and prev.get("src") else f"{sid} (inline)"
-            changes.append({"code": "SCRIPT_REMOVED", "severity": "info", "requirement": "6.4.3", "subject": subj, "summary": "Previously inventoried script removed."})
+            changes.append(
+                {
+                    "code": "SCRIPT_REMOVED",
+                    "severity": "info",
+                    "requirement": "6.4.3",
+                    "subject": subj,
+                    "summary": "Previously inventoried script removed.",
+                }
+            )
 
     bh = baseline.get("monitoredHeaders") or {}
     ch = current.get("monitoredHeaders") or {}
@@ -316,17 +399,45 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
             continue
         is_crit = k in CRITICAL_SECURITY_HEADERS
         if before and not after:
-            changes.append({"code": "SECURITY_HEADER_REMOVED", "severity": "critical" if is_crit else "high", "requirement": "11.6.1", "subject": k, "summary": f"Header '{k}' removed."})
+            changes.append(
+                {
+                    "code": "SECURITY_HEADER_REMOVED",
+                    "severity": "critical" if is_crit else "high",
+                    "requirement": "11.6.1",
+                    "subject": k,
+                    "summary": f"Header '{k}' removed.",
+                }
+            )
         elif not before and after:
-            changes.append({"code": "SECURITY_HEADER_ADDED", "severity": "info", "requirement": "11.6.1", "subject": k, "summary": f"Header '{k}' added."})
+            changes.append(
+                {
+                    "code": "SECURITY_HEADER_ADDED",
+                    "severity": "info",
+                    "requirement": "11.6.1",
+                    "subject": k,
+                    "summary": f"Header '{k}' added.",
+                }
+            )
         else:
-            changes.append({"code": "SECURITY_HEADER_MODIFIED", "severity": "high" if is_crit else "warning", "requirement": "11.6.1", "subject": k, "summary": f"Header '{k}' modified."})
+            changes.append(
+                {
+                    "code": "SECURITY_HEADER_MODIFIED",
+                    "severity": "high" if is_crit else "warning",
+                    "requirement": "11.6.1",
+                    "subject": k,
+                    "summary": f"Header '{k}' modified.",
+                }
+            )
 
     crit = sum(1 for c in changes if c["severity"] == "critical")
     high = sum(1 for c in changes if c["severity"] == "high")
     warn = sum(1 for c in changes if c["severity"] == "warning")
     info = sum(1 for c in changes if c["severity"] == "info")
-    verdict = "TAMPER_DETECTED" if (crit or high) else ("WARN" if (warn or info or baseline.get("baselineFingerprint") != current.get("baselineFingerprint")) else "PASS")
+    verdict = (
+        "TAMPER_DETECTED"
+        if (crit or high)
+        else ("WARN" if (warn or info or baseline.get("baselineFingerprint") != current.get("baselineFingerprint")) else "PASS")
+    )
     return {
         "ok": True,
         "verdict": verdict,
@@ -337,20 +448,90 @@ def diff_snapshots(baseline: dict[str, Any], current: dict[str, Any]) -> dict[st
     }
 
 
+def _csv_cell(raw: Any) -> str:
+    s = re.sub(r"\r?\n", " ", "" if raw is None else str(raw))
+    if CSV_FORMULA_RE.match(s):
+        s = f"'{s}"
+    if "," in s or '"' in s:
+        return '"' + s.replace('"', '""') + '"'
+    return s
+
+
+def build_csv(snapshot: dict[str, Any]) -> str:
+    header = [
+        "Script ID",
+        "Kind",
+        "Scope",
+        "Category",
+        "Vendor",
+        "Source URL",
+        "Authorization Status",
+        "Business Justification (Req 6.4.3)",
+        "SRI Status",
+        "SHA-384",
+        "SHA-256",
+        "Captured UTC",
+    ]
+    rows = [",".join(_csv_cell(col) for col in header)]
+    for s in snapshot.get("scripts", []):
+        rows.append(
+            ",".join(
+                _csv_cell(val)
+                for val in (
+                    s.get("id"),
+                    s.get("kind"),
+                    s.get("executionScope"),
+                    s.get("category"),
+                    s.get("vendor") or "Unknown",
+                    s.get("src") or "(inline)",
+                    s.get("authorizationStatus"),
+                    s.get("businessJustification"),
+                    s.get("sriStatus"),
+                    s.get("sha384") or "",
+                    s.get("sha256") or "",
+                    snapshot.get("capturedAt") or "",
+                )
+            )
+        )
+    return "\r\n".join(rows) + "\r\n"
+
+
+def _should_fail(diff: dict[str, Any], fail_on: str) -> bool:
+    counts = diff["counts"]
+    level = (fail_on or "high").lower()
+    if level == "critical":
+        return counts["critical"] > 0
+    if level in ("warn", "warning"):
+        return counts["critical"] > 0 or counts["high"] > 0 or counts["warning"] > 0
+    return counts["critical"] > 0 or counts["high"] > 0
+
+
+def _ensure_parent_dir(file_path: str) -> None:
+    parent = os.path.dirname(os.path.abspath(file_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="pci643", description="PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Integrity CLI")
+    parser = argparse.ArgumentParser(
+        prog="pci643",
+        description="PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Payment-Page Script & Header Integrity CLI",
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     for name in ("scan", "init"):
         p = sub.add_parser(name)
         p.add_argument("--url", required=True)
         p.add_argument("--out")
+        p.add_argument("--csv")
         p.add_argument("--no-probe", action="store_true")
         p.add_argument("--allow-localhost", action="store_true")
 
     pc = sub.add_parser("check")
     pc.add_argument("--url", required=True)
     pc.add_argument("--baseline", required=True)
+    pc.add_argument("--fail-on", choices=("critical", "high", "warn"), default="high")
     pc.add_argument("--no-probe", action="store_true")
     pc.add_argument("--allow-localhost", action="store_true")
     pc.add_argument("--json", action="store_true")
@@ -358,6 +539,7 @@ def main(argv: list[str] | None = None) -> int:
     pd = sub.add_parser("diff")
     pd.add_argument("--baseline", required=True)
     pd.add_argument("--current", required=True)
+    pd.add_argument("--fail-on", choices=("critical", "high", "warn"), default="high")
     pd.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -365,9 +547,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd in ("scan", "init"):
             snap = scan_url(args.url, probe_external=not args.no_probe, allow_localhost=args.allow_localhost)
             if args.out:
+                _ensure_parent_dir(args.out)
                 with open(args.out, "w", encoding="utf-8") as fh:
                     json.dump(snap, fh, indent=2)
                     fh.write("\n")
+            if args.csv:
+                _ensure_parent_dir(args.csv)
+                with open(args.csv, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(build_csv(snap))
+            if args.out:
                 print(f"[pci643] Baseline saved to {args.out} ({snap['baselineFingerprint']})")
             else:
                 print(json.dumps(snap, indent=2))
@@ -381,6 +569,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             current = scan_url(args.url, probe_external=not args.no_probe, allow_localhost=args.allow_localhost)
         res = diff_snapshots(baseline, current)
+        res["exitCode"] = 1 if _should_fail(res, args.fail_on) else 0
         if args.json:
             print(json.dumps(res, indent=2))
         else:

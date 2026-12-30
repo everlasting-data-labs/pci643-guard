@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pci643"
-version = "1.0.0"
+version = "1.0.1"
 description = "Zero-dependency PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 payment-page script and HTTP header integrity monitor."
-readme = "../README.md"
-license = {text = "MIT"}
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
   {name = "Everlasting Data Labs", email = "11703100+cuhuuhoang@users.noreply.github.com"}
@@ -17,16 +18,25 @@ classifiers = [
   "Development Status :: 5 - Production/Stable",
   "Environment :: Console",
   "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
   "Intended Audience :: System Administrators",
-  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
-  "Topic :: Security"
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP",
+  "Topic :: Security",
+  "Topic :: Software Development :: Quality Assurance"
 ]
 
 [project.urls]
 Homepage = "https://pci643.cuhuuhoang.com"
 Documentation = "https://pci643.cuhuuhoang.com/docs.html"
-Repository = "https://github.com/everlasting-data-labs"
+Repository = "https://github.com/everlasting-data-labs/pci643-guard"
+Issues = "https://github.com/everlasting-data-labs/pci643-guard/issues"
+Changelog = "https://github.com/everlasting-data-labs/pci643-guard/releases"
 
 [project.scripts]
 pci643 = "pci643.cli:main"
@@ -34,3 +44,4 @@ pci643 = "pci643.cli:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["pci643*"]
+exclude = ["tests*"]

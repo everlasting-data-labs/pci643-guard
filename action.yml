@@ -1,5 +1,5 @@
-name: "PCI643 Guard — PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Check"
-description: "Zero-dependency payment-page script SHA-384 & HTTP security header tamper detection against your authorized Req 6.4.3 / 11.6.1 baseline."
+name: "PCI643 Guard - PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1"
+description: "Zero-dependency PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 payment-page script SHA-384 and HTTP header tamper detection."
 author: "Everlasting Data Labs"
 branding:
   icon: "shield"

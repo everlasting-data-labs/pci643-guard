@@ -1,12 +1,16 @@
 {
   "name": "@everlasting-data-labs/pci643-guard",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Zero-dependency PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 payment-page script and HTTP header integrity CLI & GitHub Action.",
   "license": "MIT",
   "author": "Everlasting Data Labs",
   "homepage": "https://pci643.cuhuuhoang.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/everlasting-data-labs/pci643-guard.git"
+  },
   "bin": {
     "pci643": "./bin/pci643.mjs"
   },

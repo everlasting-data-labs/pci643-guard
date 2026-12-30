@@ -1,0 +1,70 @@
+name: Publish pci643 to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & verify pci643 distributions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build and twine
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Run Python unit tests
+        working-directory: python
+        run: python -m unittest discover -s tests -v
+
+      - name: Build sdist and wheel from python/
+        run: python -m build python --outdir dist/
+
+      - name: Verify distributions with twine
+        run: twine check --strict dist/*
+
+      - name: Smoke test installed wheel in clean virtualenv
+        run: |
+          python -m venv /tmp/pci643-smoke
+          /tmp/pci643-smoke/bin/pip install dist/*.whl
+          /tmp/pci643-smoke/bin/pci643 --help
+          /tmp/pci643-smoke/bin/pci643 --version
+          /tmp/pci643-smoke/bin/python -m unittest discover -s python/tests -v
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: pci643-pypi-dist
+          path: dist/
+
+  publish:
+    name: Publish pci643 to PyPI via OIDC Trusted Publisher
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/pci643
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: pci643-pypi-dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

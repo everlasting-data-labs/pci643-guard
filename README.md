@@ -24,6 +24,22 @@ node bin/pci643.mjs check \
 ## Quickstart (Python 3.10+, Zero Dependencies)
 
 ```bash
+# Install from PyPI
+pip install pci643
+
+# Capture authorized baseline + QSA CSV inventory
+pci643 init \
+  --url https://checkout.yourdomain.com/pay \
+  --out .pci643/checkout-baseline.json \
+  --csv .pci643/script-inventory.csv
+
+# Verify live payment page against baseline (exits 1 on tamper!)
+pci643 check \
+  --url https://checkout.yourdomain.com/pay \
+  --baseline .pci643/checkout-baseline.json \
+  --fail-on high
+
+# Or run directly from source without installing
 PYTHONPATH=python python3 -m pci643 init --url https://checkout.yourdomain.com/pay --out baseline.json
 PYTHONPATH=python python3 -m pci643 check --url https://checkout.yourdomain.com/pay --baseline baseline.json
 ```

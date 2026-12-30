@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-cli:
+    name: Node.js + Python CLI Parity & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Node.js & Python cross-runtime E2E tests
+        run: npm test
+
+      - name: Run Python CLI unit tests
+        working-directory: python
+        run: python -m unittest discover -s tests -v
+
+  verify-python-package:
+    name: Build & Verify PyPI Wheel + Sdist
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build and twine
+        run: python -m pip install --upgrade pip build twine
+
+      - name: Build sdist and wheel
+        run: python -m build python --outdir dist/
+
+      - name: Validate distributions with twine
+        run: twine check --strict dist/*
+
+      - name: Verify installed wheel in isolated virtualenv
+        run: |
+          python -m venv /tmp/pci643-venv
+          /tmp/pci643-venv/bin/pip install dist/*.whl
+          /tmp/pci643-venv/bin/pci643 --help
+          /tmp/pci643-venv/bin/pci643 --version
+          /tmp/pci643-venv/bin/python -m unittest discover -s python/tests -v
+
+  verify-action-metadata:
+    name: Validate GitHub Actions Marketplace Metadata
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check action.yml required fields and Marketplace limits
+        run: |
+          python - <<'PY'
+          import re
+          text = open("action.yml", encoding="utf-8").read()
+          name = re.search(r'^name:\s*"([^"]+)"', text, re.M)
+          desc = re.search(r'^description:\s*"([^"]+)"', text, re.M)
+          icon = re.search(r'^\s+icon:\s*"([^"]+)"', text, re.M)
+          color = re.search(r'^\s+color:\s*"([^"]+)"', text, re.M)
+          assert name and 1 <= len(name.group(1)) <= 100, "Invalid action name"
+          assert desc and 1 <= len(desc.group(1)) <= 125, f"Description exceeds 125 chars: {len(desc.group(1)) if desc else 0}"
+          assert icon and icon.group(1), "Missing branding.icon"
+          assert color and color.group(1) in {"white", "black", "yellow", "blue", "green", "orange", "red", "purple", "gray-dark"}, "Invalid branding.color"
+          print(f"action.yml OK: name={len(name.group(1))} chars, description={len(desc.group(1))} chars, branding={icon.group(1)}/{color.group(1)}")
+          PY
