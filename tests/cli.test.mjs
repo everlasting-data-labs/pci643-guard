@@ -188,6 +188,9 @@ test("Node & Python CLIs produce identical SHA-256 baseline fingerprints, valid 
     const ghSummary = fs.readFileSync(ghSummaryFile, "utf8");
     assert.match(ghSummary, /\| Severity \| Req \| SARIF Rule \| Change Code \| Subject \| Summary \|/);
     assert.match(ghSummary, /PCI-DSS-6\.4\.3-UNAUTHORIZED-SCRIPT-ADDED/);
+    assert.match(ghSummary, /https:\/\/pci643\.cuhuuhoang\.com\/api\/badge\.svg\?url=/);
+    assert.match(ghSummary, /5-Folder QSA Audit Binder/);
+    assert.match(ghSummary, /\$149/);
 
     // Python CLI emits matching SARIF 2.1.0 rule IDs!
     const failPy = await runPyCli([

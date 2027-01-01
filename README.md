@@ -112,5 +112,8 @@ pci643 check \
 - `PCI-DSS-11.6.1-SECURITY-HEADER-REMOVED` (`error`) — Security-impacting HTTP header removed
 - `PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED` (`warning`/`error`) — Security-impacting HTTP header altered
 
+## Documentation & Compliance Guides
+- **[PCI-DSS v4.0.1 Req 6.4.3, Req 11.6.1 & PCI SSC FAQ 1588 (SAQ A) Engineering Guide](docs/pci-dss-6-4-3-saq-a-faq-1588-guide.md)** — SAQ A Rev 1 scope, dynamic PSP SDK compensating controls, full SARIF 2.1.0 remediation table, and QSA evidence packaging.
+
 ## License
 MIT — Everlasting Data Labs / Everlasting Studio

@@ -874,6 +874,78 @@ def _should_fail(diff: dict[str, Any], fail_on: str) -> bool:
     return counts["critical"] > 0 or counts["high"] > 0
 
 
+def build_github_step_summary(
+    diff: dict[str, Any],
+    current: dict[str, Any],
+    sarif_path: str = "",
+) -> str:
+    target = str(current.get("finalUrl") or current.get("targetUrl") or "payment-page")
+    status_icon = (
+        "PASS"
+        if diff.get("verdict") == "PASS"
+        else ("WARN" if diff.get("verdict") == "WARN" else "TAMPER_DETECTED")
+    )
+    counts = diff.get("counts") or {}
+    lines = [
+        "## PCI643 Guard — PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 Check",
+        "",
+        "| Metric | Value |",
+        "| :--- | :--- |",
+        f"| **Verdict** | `{status_icon}` (Exit `{diff.get('exitCode', 0)}`) |",
+        f"| **Target Payment Page** | `{target.replace('|', '\\|')}` |",
+        f"| **Current Baseline Fingerprint** | `{current.get('baselineFingerprint') or 'n/a'}` |",
+        (
+            f"| **Changes Summary** | {counts.get('totalChanges', 0)} total "
+            f"({counts.get('critical', 0)} critical, {counts.get('high', 0)} high, "
+            f"{counts.get('warning', 0)} warning, {counts.get('info', 0)} info) |"
+        ),
+    ]
+    if sarif_path:
+        lines.append(f"| **SARIF 2.1.0 Report** | `{sarif_path.replace('|', '\\|')}` |")
+    lines.append("")
+
+    changes = diff.get("changes") or []
+    if not changes:
+        lines.append(
+            "Zero unauthorized script additions, hash mutations, or security-impacting HTTP header changes detected."
+        )
+    else:
+        lines.extend(
+            [
+                "### Detected Integrity Findings",
+                "",
+                "| Severity | Req | SARIF Rule | Change Code | Subject | Summary |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for c in changes:
+            rule_id = CHANGE_CODE_TO_SARIF_RULE.get(c["code"], "PCI-DSS-11.6.1-SECURITY-HEADER-MODIFIED")
+            subj = str(c.get("subject") or "").replace("|", "\\|")
+            summ = str(c.get("summary") or "").replace("|", "\\|")
+            lines.append(
+                f"| **{str(c.get('severity', '')).upper()}** | Req {c.get('requirement')} | `{rule_id}` | `{c.get('code')}` | `{subj}` | {summ} |"
+            )
+
+    badge_target = target if target.lower().startswith(("http://", "https://")) else "https://checkout.yourdomain.com/pay"
+    encoded_target = urllib.parse.quote(badge_target, safe="")
+    lines.extend(
+        [
+            "",
+            "### Live PCI 6.4.3 Trust Badge",
+            "",
+            "```markdown",
+            f"[![PCI 6.4.3](https://pci643.cuhuuhoang.com/api/badge.svg?url={encoded_target})](https://pci643.cuhuuhoang.com/?url={encoded_target})",
+            "```",
+            "",
+            "> **Need an assessor-ready 5-Folder QSA Audit Binder (`.zip` with SAQ-A Rev 1 / FAQ 1588 Attestation, Req 12.3.1 TRA & `SHA256SUMS.txt`) or hourly cloud monitoring?** "
+            "Open **[PCI643 Guard Studio](https://pci643.cuhuuhoang.com/)** (`$59` QSA Evidence Pack · `$149` Multi-Client Agency Pack · `$19/mo` Pro Cloud Edge Cron) · "
+            "[Pricing](https://pci643.cuhuuhoang.com/pricing.html) · [Docs](https://pci643.cuhuuhoang.com/docs.html)",
+            "",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
 def _ensure_parent_dir(file_path: str) -> None:
     parent = os.path.dirname(os.path.abspath(file_path))
     if parent:
@@ -968,6 +1040,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  - [{c['severity'].upper()}][Req {c['requirement']}] {c['code']}: {c['subject']}")
             if args.sarif:
                 print(f"[pci643] SARIF 2.1.0 report written to {args.sarif}")
+        summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_file:
+            with open(summary_file, "a", encoding="utf-8") as fh:
+                fh.write(build_github_step_summary(res, current, sarif_path=args.sarif or ""))
         return int(res["exitCode"])
     except Exception as exc:
         print(f"[pci643] ERROR: {exc}", file=sys.stderr)

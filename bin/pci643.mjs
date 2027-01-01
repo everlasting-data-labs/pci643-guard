@@ -397,6 +397,23 @@ export function buildGitHubStepSummary(diff, current, { sarifPath = "" } = {}) {
       );
     }
   }
+
+  const badgeTarget = /^https?:\/\//i.test(String(target)) ? String(target) : "https://checkout.yourdomain.com/pay";
+  const encodedTarget = encodeURIComponent(badgeTarget);
+  lines.push("");
+  lines.push("### Live PCI 6.4.3 Trust Badge");
+  lines.push("");
+  lines.push("```markdown");
+  lines.push(
+    `[![PCI 6.4.3](https://pci643.cuhuuhoang.com/api/badge.svg?url=${encodedTarget})](https://pci643.cuhuuhoang.com/?url=${encodedTarget})`
+  );
+  lines.push("```");
+  lines.push("");
+  lines.push(
+    "> **Need an assessor-ready 5-Folder QSA Audit Binder (`.zip` with SAQ-A Rev 1 / FAQ 1588 Attestation, Req 12.3.1 TRA & `SHA256SUMS.txt`) or hourly cloud monitoring?** " +
+      "Open **[PCI643 Guard Studio](https://pci643.cuhuuhoang.com/)** (`$59` QSA Evidence Pack · `$149` Multi-Client Agency Pack · `$19/mo` Pro Cloud Edge Cron) · " +
+      "[Pricing](https://pci643.cuhuuhoang.com/pricing.html) · [Docs](https://pci643.cuhuuhoang.com/docs.html)"
+  );
   lines.push("");
   return `${lines.join("\n")}\n`;
 }

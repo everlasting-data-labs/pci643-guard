@@ -259,22 +259,35 @@ class TestPci643Cli(unittest.TestCase):
                 self.assertEqual(scan_sarif["$schema"], "https://json.schemastore.org/sarif-2.1.0.json")
 
                 state.tampered = True
-                out = io.StringIO()
-                with contextlib.redirect_stdout(out):
-                    code = main(
-                        [
-                            "check",
-                            "--url",
-                            url,
-                            "--baseline",
-                            baseline_path,
-                            "--sarif",
-                            check_sarif_path,
-                            "--allow-localhost",
-                            "--json",
-                        ]
-                    )
+                py_summary_path = os.path.join(tmpdir, "py-step-summary.md")
+                old_summary_env = os.environ.get("GITHUB_STEP_SUMMARY")
+                os.environ["GITHUB_STEP_SUMMARY"] = py_summary_path
+                try:
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        code = main(
+                            [
+                                "check",
+                                "--url",
+                                url,
+                                "--baseline",
+                                baseline_path,
+                                "--sarif",
+                                check_sarif_path,
+                                "--allow-localhost",
+                                "--json",
+                            ]
+                        )
+                finally:
+                    if old_summary_env is None:
+                        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+                    else:
+                        os.environ["GITHUB_STEP_SUMMARY"] = old_summary_env
                 self.assertEqual(code, 1)
+                with open(py_summary_path, "r", encoding="utf-8") as fh:
+                    py_summary = fh.read()
+                self.assertIn("https://pci643.cuhuuhoang.com/api/badge.svg?url=", py_summary)
+                self.assertIn("5-Folder QSA Audit Binder", py_summary)
                 with open(check_sarif_path, "r", encoding="utf-8") as fh:
                     sarif = json.load(fh)
                 self.assertEqual(sarif["version"], "2.1.0")
