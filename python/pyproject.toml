@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pci643"
-version = "1.1.0"
+version = "1.1.1"
 description = "Zero-dependency PCI-DSS v4.0.1 Req 6.4.3 & 11.6.1 payment-page script, HTTP header integrity & SARIF 2.1.0 monitor."
 readme = "README.md"
 license = "MIT"

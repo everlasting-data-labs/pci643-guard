@@ -6,6 +6,8 @@ Produces byte-for-byte identical `pci643-baseline/v1` SHA-256 fingerprints and m
 
 - **Live Edge Scanner, SVG Badges & 5-Folder QSA Binder:** https://pci643.cuhuuhoang.com
 - **Documentation:** https://pci643.cuhuuhoang.com/docs.html
+- **Zero-Agent vs. $25k/yr JS Suites Comparison:** https://pci643.cuhuuhoang.com/guides/pci-6-4-3-tools-comparison-zero-agent.html
+- **Copy-Paste CSP & SHA-384 SRI Blueprints (Stripe, Adyen, PayPal):** https://pci643.cuhuuhoang.com/guides/pci-6-4-3-csp-sri-payment-page-examples.html
 - **Source & GitHub Action:** https://github.com/everlasting-data-labs/pci643-guard
 
 ## Installation

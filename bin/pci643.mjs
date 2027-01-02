@@ -22,7 +22,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const USER_AGENT = `PCI643-Guard-CLI/${VERSION} (+https://pci643.cuhuuhoang.com)`;
 const SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json";
 const HELP_URI = "https://pci643.cuhuuhoang.com/docs.html";

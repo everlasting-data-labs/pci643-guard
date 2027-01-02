@@ -114,6 +114,9 @@ pci643 check \
 
 ## Documentation & Compliance Guides
 - **[PCI-DSS v4.0.1 Req 6.4.3, Req 11.6.1 & PCI SSC FAQ 1588 (SAQ A) Engineering Guide](docs/pci-dss-6-4-3-saq-a-faq-1588-guide.md)** — SAQ A Rev 1 scope, dynamic PSP SDK compensating controls, full SARIF 2.1.0 remediation table, and QSA evidence packaging.
+- **[PCI DSS 6.4.3 & 11.6.1 Tools Comparison: Out-of-CDE Zero-Agent vs. $25k/yr JS Suites](https://pci643.cuhuuhoang.com/guides/pci-6-4-3-tools-comparison-zero-agent.html)** — CDE scope & 3-year TCO comparison against Feroot, Reflectiz, Jscrambler, c/side, and Source Defense.
+- **[PCI DSS 6.4.3 CSP & SHA-384 SRI Payment-Page Examples](https://pci643.cuhuuhoang.com/guides/pci-6-4-3-csp-sri-payment-page-examples.html)** — Copy-paste strict CSP, `Reporting-Endpoints`, and SRI headers for Stripe Elements, Adyen Drop-in, Braintree, PayPal, Nginx, and Next.js.
+- **[Shopify, Stripe & Custom Checkout Script Inventory Guide](https://pci643.cuhuuhoang.com/guides/shopify-stripe-checkout-pci-6-4-3.html)** — Hosted redirect vs. iframe scope and GTM / Meta Pixel / Klaviyo / Intercom checkout remediation.
 
 ## License
 MIT — Everlasting Data Labs / Everlasting Studio
